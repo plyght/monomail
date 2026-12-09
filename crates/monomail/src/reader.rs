@@ -681,7 +681,8 @@ impl MailWindow {
                         .child(
                             div()
                                 .w(px(160.))
-                                .flex_shrink_0()
+                                .min_w(px(64.))
+                                .flex_shrink(1.)
                                 .truncate()
                                 .text_size(px(theme::TEXT_BODY))
                                 .font_weight(if summary.flags.seen {
@@ -804,7 +805,7 @@ impl MailWindow {
                                             .unwrap_or_else(|| summary.from.email.clone()),
                                     ),
                             )
-                            .when(summary.from.name.is_some(), |d| {
+                            .when(summary.from.name.is_some() && !self.narrow_reader, |d| {
                                 d.child(
                                     div()
                                         .truncate()
@@ -850,7 +851,11 @@ impl MailWindow {
                         div()
                             .text_size(px(theme::TEXT_SMALL))
                             .text_color(content(0.55))
-                            .child(format::long_date(summary.date)),
+                            .child(if self.narrow_reader {
+                                format::short_date(summary.date, monomail_core::now())
+                            } else {
+                                format::long_date(summary.date)
+                            }),
                     )
                     .child(
                         theme::row_icon_button(
@@ -892,7 +897,7 @@ impl MailWindow {
             .when(blocked > 0 && !reading.remote, |d| {
                 d.child(
                     banner("image")
-                        .child(div().flex_1().min_w_0().child(format!(
+                        .child(div().flex_1().min_w(px(150.)).child(format!(
                             "Remote content is hidden to protect your privacy{}.",
                             if trackers > 0 {
                                 format!(
@@ -1168,6 +1173,7 @@ fn banner(icon: &'static str) -> gpui::Div {
         .rounded(px(theme::RADIUS_ROW))
         .bg(content(0.05))
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .text_size(px(theme::TEXT_SMALL))

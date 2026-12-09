@@ -84,6 +84,8 @@ pub struct Toast {
 const TOAST_FOR: Duration = Duration::from_secs(8);
 /// How many rows a list loads at a time.
 const PAGE: usize = 200;
+/// The narrowest the reader gets before the list gives way.
+const READER_MIN: f32 = 440.;
 
 pub struct MailWindow {
     pub(crate) focus: FocusHandle,
@@ -109,6 +111,8 @@ pub struct MailWindow {
     pub(crate) drafts_count: usize,
     pub(crate) outbox_count: usize,
     pub(crate) resizing: Option<Divider>,
+    /// Whether the reader is too narrow for full dates and addresses.
+    pub(crate) narrow_reader: bool,
     /// Whether rows older than the last loaded one exist.
     pub(crate) more: bool,
     /// The next page being read, while the list nears its end.
@@ -188,6 +192,7 @@ impl MailWindow {
             drafts_count: 0,
             outbox_count: 0,
             resizing: None,
+            narrow_reader: false,
             more: false,
             paging: None,
             seen: crate::cache::Lru::new(16),
@@ -1078,6 +1083,15 @@ impl Render for MailWindow {
         } else {
             0.
         };
+        // The list gives way before the reader does, so a small window still
+        // leaves room to read.
+        let viewport = f32::from(window.viewport_size().width);
+        let room = viewport - sidebar_width - if prefs.show_sidebar { 8. } else { 16. };
+        let list_width = prefs
+            .list_width
+            .min(room - READER_MIN)
+            .max(*preferences::LIST_WIDTHS.start());
+        self.narrow_reader = room - list_width < 520.;
         let root = root
             .when(prefs.show_sidebar, |d| {
                 d.child(
@@ -1100,7 +1114,7 @@ impl Render for MailWindow {
                     .when(!prefs.show_sidebar, |d| d.pl_2())
                     .child(
                         div()
-                            .w(px(prefs.list_width))
+                            .w(px(list_width))
                             .flex_shrink_0()
                             .h_full()
                             .flex()
@@ -1126,7 +1140,7 @@ impl Render for MailWindow {
             .child(self.divider(Divider::Sidebar, sidebar_width - 3., cx))
             .child(self.divider(
                 Divider::List,
-                sidebar_width + prefs.list_width - 3. + if prefs.show_sidebar { 0. } else { 8. },
+                sidebar_width + list_width - 3. + if prefs.show_sidebar { 0. } else { 8. },
                 cx,
             ))
             .children(self.toast_view(cx))

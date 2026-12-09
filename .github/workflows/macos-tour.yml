@@ -41,6 +41,7 @@ jobs:
         timeout-minutes: 10
         env:
           MONOMAIL_SUPPORT_DIR: ${{ runner.temp }}/support
+          MONOMAIL_DEBUG_WEB: "1"
         run: |
           mkdir -p "$MONOMAIL_SUPPORT_DIR"
           cargo run -p monomail --example tour -- "$RUNNER_TEMP/tour"

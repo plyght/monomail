@@ -9,10 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSObject, NSObjectProtocol, NSRect, NSString};
+use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSRect, NSString};
 use objc2_web_kit::{
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType,
-    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationType, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 
 define_class!(
@@ -55,6 +55,34 @@ define_class!(
             } else {
                 WKNavigationActionPolicy::Cancel
             },));
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn failed(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+            eprintln!(
+                "monomail: a message didn't load: {}",
+                error.localizedDescription()
+            );
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn failed_early(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+            eprintln!(
+                "monomail: a message didn't load: {}",
+                error.localizedDescription()
+            );
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn crashed(&self, _: &WKWebView) {
+            eprintln!("monomail: the web view's content process ended");
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn finished(&self, _: &WKWebView, _: Option<&WKNavigation>) {
+            if std::env::var_os("MONOMAIL_DEBUG_WEB").is_some() {
+                eprintln!("monomail: a message finished loading");
+            }
         }
     }
 );

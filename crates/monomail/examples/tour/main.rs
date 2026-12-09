@@ -97,6 +97,9 @@ mod mac {
             act(cx, window, &SelectNext);
         }
         shot(cx, window, out, "html").await;
+        // The web view draws in its own process; a second look tells a slow
+        // first paint from one that never comes.
+        shot(cx, window, out, "html-later").await;
         act(cx, window, &SelectNext);
         shot(cx, window, out, "attachment").await;
         for _ in 0..3 {
