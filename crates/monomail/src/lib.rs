@@ -2,6 +2,7 @@
 //! example builds windows from here.
 
 pub mod assets;
+mod bridge;
 mod cache;
 pub mod commands;
 mod composer;
@@ -114,6 +115,7 @@ pub fn run() {
                 return;
             }
         };
+        bridge::ensure(mail.clone(), cx);
         cx.set_global(Shared { mail, hub });
         commands::apply(cx);
         commands::menus(cx);
