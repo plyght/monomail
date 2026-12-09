@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/monomail", "crates/monomail-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+monomail-core = { path = "crates/monomail-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# gpui-pre 0.3.15 with Monodrive's patches, copied from Monodrive's vendor/
+# so both apps draw the same way. Bump them together.
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.dev.package.gpui-pre]
+incremental = false
+
+[profile.dev.package.gpui-pre-apple]
+incremental = false
+
+[profile.dev.package.gpui-pre-linux]
+incremental = false
+
+[profile.dev.package.gpui-pre-macos]
+incremental = false
+
+[profile.dev.package.monomail]
+opt-level = 1
+
+[profile.dev.package.monomail-core]
+opt-level = 1

@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "Nothing blocks the UI thread, and tests wait on events, not time." },
+]
