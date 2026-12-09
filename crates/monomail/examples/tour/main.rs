@@ -23,7 +23,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::made_up;
-    use gpui::{Action, AnyWindowHandle, App, AsyncApp, WindowHandle};
+    use gpui::{Action, AnyWindowHandle, App, AppContext, AsyncApp, WindowHandle};
     use monomail::commands::{
         Archive, CloseComposer, Compose, ExtendNext, OpenSettings, SelectNext, SelectPrevious,
     };

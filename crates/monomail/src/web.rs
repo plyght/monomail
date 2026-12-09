@@ -7,7 +7,7 @@ use crate::native_view::Host;
 use gpui::{Bounds, Pixels, Window};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRect, NSString};
 use objc2_web_kit::{

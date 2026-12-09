@@ -10,6 +10,7 @@ mod keys;
 mod list;
 #[allow(dead_code, reason = "copied whole from Monodrive's toolkit")]
 mod motion;
+#[allow(dead_code, reason = "copied whole from Monodrive's toolkit")]
 mod native_view;
 #[allow(dead_code, reason = "copied whole from Monodrive's toolkit")]
 mod palettes;
