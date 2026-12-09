@@ -7,7 +7,7 @@
 //! `html.png`, an HTML message with its remote images blocked;
 //! `attachment.png`; `invite.png`, a calendar invitation; `newsletter.png`,
 //! with its unsubscribe offer; `several.png`, three selected; `compose.png`;
-//! `settings.png`; `search.png`, the list searched; `no-sidebar.png`;
+//! `settings.png`; `appearance.png`; `search.png`, the list searched; `no-sidebar.png`;
 //! and `toast.png`, an archive with its undo. Then all of it again, light,
 //! in `target/snapshots/light`.
 
@@ -15,7 +15,8 @@ mod made_up;
 
 use gpui::{Action, AppContext, HeadlessAppContext as Cx, WindowHandle, px, size};
 use monomail::commands::{
-    Archive, Compose, ExtendNext, OpenSettings, SelectNext, SelectPrevious, ToggleSidebar,
+    Archive, Compose, ExtendNext, OpenAppearance, OpenSettings, SelectNext, SelectPrevious,
+    ToggleSidebar,
 };
 use monomail::preferences::{Preferences, Theme};
 use monomail::window::MailWindow;
@@ -86,6 +87,10 @@ fn shoot(out: &Path, theme: Theme) -> gpui::Result<()> {
     let window = open(&mut cx)?;
     act(&mut cx, window, &OpenSettings)?;
     save(&mut cx, window, out, "settings")?;
+
+    let window = open(&mut cx)?;
+    act(&mut cx, window, &OpenAppearance)?;
+    save(&mut cx, window, out, "appearance")?;
 
     let window = open(&mut cx)?;
     cx.update_window(window.into(), |root, _, cx| {

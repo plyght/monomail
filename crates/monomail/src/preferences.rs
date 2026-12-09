@@ -71,6 +71,18 @@ pub struct Preferences {
     pub workspace_style: WorkspaceStyle,
 }
 
+impl Preferences {
+    /// Picks a color preset, and tints the surfaces as it does.
+    pub fn apply_palette(&mut self, id: &str) {
+        // design: reads the preset's own color, not one the UI paints.
+        let surface: gpui::Hsla = gpui::rgb(crate::palettes::palette(id, false).surface).into();
+        self.hue = (surface.h * 360.).round() as u32;
+        self.saturation = (surface.s * 100.).round() as u32;
+        self.dark_lightness = ((surface.l * 100.).round() as u32).min(30);
+        self.palette = id.into();
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {

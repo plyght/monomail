@@ -2,9 +2,12 @@
 //! looks, rules, and connecting agents.
 
 use crate::commands::{Cancel, Confirm};
-use crate::preferences::{self, Preferences, Preview, Theme};
+mod appearance;
+
+use crate::preferences::{self, Preferences};
 use crate::text_field::{self, TextField};
 use crate::theme::{self, ButtonLook, content};
+use appearance::Slider;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton,
     SharedString, Window, div, prelude::*, px,
@@ -16,6 +19,9 @@ use monomail_core::model::AccountId;
 use monomail_core::oauth;
 use monomail_core::rules::{Condition, Field, Rule, Test, Then};
 use monomail_core::service::Mail;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,6 +37,7 @@ impl EventEmitter<SettingsEvent> for Settings {}
 enum Page {
     Accounts,
     General,
+    Appearance,
     Rules,
     Agents,
 }
@@ -68,6 +75,10 @@ pub struct Settings {
     rule_then: usize,
     rule_value: Entity<TextField>,
     rule_target: Entity<TextField>,
+    /// Where each slider's track was last drawn, for dragging its knob.
+    tracks: Rc<RefCell<HashMap<Slider, gpui::Bounds<gpui::Pixels>>>>,
+    /// The slider whose knob is held.
+    dragging: Option<Slider>,
 }
 
 impl Focusable for Settings {
@@ -102,6 +113,13 @@ fn field(
 }
 
 impl Settings {
+    /// Turns to the Appearance page.
+    pub fn show_appearance(&mut self, cx: &mut Context<Self>) {
+        self.adding = None;
+        self.page = Page::Appearance;
+        cx.notify();
+    }
+
     pub fn new(
         mail: Arc<Mail>,
         adding: bool,
@@ -121,6 +139,8 @@ impl Settings {
             rule_then: 0,
             rule_value: field("Text", "Text to look for", cx),
             rule_target: field("Mailbox", "Mailbox or label", cx),
+            tracks: Rc::default(),
+            dragging: None,
         };
         if adding {
             this.start_adding(cx);
@@ -857,60 +877,6 @@ impl Settings {
                     preferences::update(cx, |p| p.mark_read_on_open = !p.mark_read_on_open)
                 }),
             ))
-            .child(setting(
-                "Preview",
-                "Lines of each message the list shows.",
-                segments(
-                    "preview",
-                    &[
-                        (Preview::None, "None"),
-                        (Preview::One, "1 line"),
-                        (Preview::Two, "2 lines"),
-                    ],
-                    prefs.preview,
-                    |value, cx| preferences::update(cx, |p| p.preview = value),
-                ),
-            ))
-            .child(setting(
-                "Appearance",
-                "Follows the system, or stays dark or light.",
-                segments(
-                    "theme",
-                    &[
-                        (Theme::System, "System"),
-                        (Theme::Dark, "Dark"),
-                        (Theme::Light, "Light"),
-                    ],
-                    prefs.theme,
-                    |value, cx| preferences::update(cx, |p| p.theme = value),
-                ),
-            ))
-            .child(setting(
-                "Colors",
-                "Monocode's palettes, as Monodrive has them.",
-                div().flex().gap_1().children(
-                    crate::palettes::PALETTES.iter().take(8).enumerate().map(
-                        |(index, (key, name, dark, _))| {
-                            let key = key.to_string();
-                            let on = prefs.palette == key;
-                            div()
-                                .id(("palette", index))
-                                .size(px(18.))
-                                .rounded_full()
-                                .bg(gpui::rgb(dark.accent))
-                                .cursor_pointer()
-                                .when(on, |d| d.border_2().border_color(content(1.)))
-                                .tooltip(move |_, cx| {
-                                    cx.new(|_| Tip(SharedString::from(*name))).into()
-                                })
-                                .on_click(move |_, _, cx| {
-                                    let key = key.clone();
-                                    preferences::update(cx, |p| p.palette = key)
-                                })
-                        },
-                    ),
-                ),
-            ))
             .into_any_element()
     }
 
@@ -1123,12 +1089,14 @@ impl Render for Settings {
         let pages = [
             (Page::Accounts, "Accounts", "user"),
             (Page::General, "General", "sliders"),
+            (Page::Appearance, "Appearance", "palette"),
             (Page::Rules, "Rules", "filter"),
             (Page::Agents, "Agents", "bot"),
         ];
         let body = match self.page {
             Page::Accounts => self.accounts_page(window, cx),
             Page::General => self.general_page(cx),
+            Page::Appearance => self.appearance_page(window, cx),
             Page::Rules => self.rules_page(window, cx),
             Page::Agents => self.agents_page(),
         };
@@ -1144,6 +1112,19 @@ impl Render for Settings {
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if let Some(kind) = this.dragging {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.slide(kind, event.position.x, cx);
+                    } else {
+                        this.dragging = None;
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            )
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| {
                 if this.adding.is_some() {

@@ -1068,6 +1068,12 @@ impl Render for MailWindow {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(false, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenAppearance, window, cx| {
+                this.open_settings(false, window, cx);
+                if let Some(settings) = &this.settings {
+                    settings.update(cx, |settings, cx| settings.show_appearance(cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
             .on_action(cx.listener(|this, _: &ResetZoom, _, cx| this.zoom(0, cx)))
