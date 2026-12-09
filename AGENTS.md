@@ -68,6 +68,10 @@ agents can do with mail whatever a person can do in the window.
   - `rules`, `calendar`, `unsubscribe` and `pgp` do what they say.
   - `service` is `Mail`, the one facade.
   - `mcp` is the MCP server.
+  - `config` reads `config.lua`, the Lua settings file the app and `mm`
+    share (see `docs/config.md`).
+- `crates/monomail-cli` is `mm`, the command line. Each command calls
+  `Mail`, and `--json` field names are a promise like the MCP contract's.
 - `crates/monomail`:
   - `lib.rs` opens windows and holds `Shared`, the mail and the hub that
     passes sync's events to each window.

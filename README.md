@@ -52,6 +52,39 @@ Builds without `MONOMAIL_VERSION` set are dev builds, and keep their mail in
 `Monomail (Dev)` (macOS, under Application Support) or `monomail-dev`
 (Linux, under `$XDG_DATA_HOME`). `MONOMAIL_SUPPORT_DIR` overrides both.
 
+## The command line
+
+`mm` does from a terminal what the window does, through the same code, and
+starts at once: it has no GPUI in it.
+
+```sh
+cargo install --path crates/monomail-cli    # or: cargo run -p monomail-cli -- ls
+
+mm accounts add jo@icloud.com               # presets include Proton Mail Bridge
+mm sync                                     # fetch new mail, send what's queued
+mm ls --unread                              # the inbox, unread conversations
+mm search from:ann has:attachment
+mm show 812 --thread
+mm archive 812 815                          # every change prints an undo id
+mm undo
+mm snooze 820 --until "monday 9am"
+mm send --to ann@example.com -s Report --body - --attach report.pdf < note.txt
+mm reply 812                                # writes in $EDITOR
+```
+
+Output is aligned and colored in a terminal, tab-separated when piped
+(`--plain`), and JSON with `--json` (JSON Lines for lists), with stable field
+names for scripts and agents. Changes show at once and reach the server
+before `mm` exits, with a spinner and a timeout; `--offline` leaves them
+queued for the app or `mm sync`. Sending waits out Undo Send with a countdown
+that Ctrl-C cancels. Deleting forever, deleting a mailbox and removing an
+account ask first, and need `--force` without a terminal. Every command's
+`--help` has examples; `skills/monomail/SKILL.md` teaches an agent to use it.
+
+`mm` reads its settings from `config.lua` in the support folder (or
+`$MONOMAIL_CONFIG`), a Lua file with sections for the app too: see
+[docs/config.md](docs/config.md), or run `mm config init`.
+
 ## For agents
 
 `monomail mcp` serves the tools `list_accounts`, `list_mailboxes`,
@@ -69,6 +102,7 @@ agent.
   backends, MIME, HTML, search, rules, PGP and the MCP server, all reached
   through `service::Mail`.
 - `crates/monomail`: the GPUI app.
+- `crates/monomail-cli`: `mm`, the command line.
 - `vendor/`: GPUI, patched as Monodrive patches it.
 
 See `AGENTS.md` for how the code is organized and `DESIGN.md` for the look.

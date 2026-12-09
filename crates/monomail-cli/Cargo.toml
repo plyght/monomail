@@ -1,0 +1,28 @@
+[package]
+name = "monomail-cli"
+description = "mm: Monomail from the command line, for people and agents."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "monomail_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mm"
+path = "src/main.rs"
+
+# No GPUI: `mm` starts at once and stays small.
+[dependencies]
+monomail-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Terminal size, signals and hidden password input, by hand.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

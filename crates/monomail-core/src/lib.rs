@@ -7,6 +7,7 @@ pub mod actions;
 pub mod backend;
 pub mod calendar;
 pub mod compose;
+pub mod config;
 pub mod html;
 pub mod mcp;
 pub mod mime;
