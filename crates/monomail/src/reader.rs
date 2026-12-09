@@ -366,13 +366,17 @@ impl MailWindow {
                 all
             });
         let focused = open.focused();
+        // A window with no AppKit view behind it, as the snapshot's, draws
+        // HTML natively instead.
         #[cfg(target_os = "macos")]
         let web = match open.bodies.get(&focused) {
-            Some(Body::Ready(rendered)) => rendered
-                .reading
-                .html
-                .as_ref()
-                .map(|clean| clean.html.clone()),
+            Some(Body::Ready(rendered)) if crate::native_view::content_view(window).is_some() => {
+                rendered
+                    .reading
+                    .html
+                    .as_ref()
+                    .map(|clean| clean.html.clone())
+            }
             _ => None,
         };
         #[cfg(not(target_os = "macos"))]

@@ -1,0 +1,54 @@
+# Builds Monomail on macOS 26 and 27, runs the tests, then runs the real app
+# in a real window over made-up mail and screenshots each state.
+name: macOS tour
+
+on:
+  push:
+    branches: ["claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tour-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tour:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS 26
+            runner: macos-26
+          - name: macOS 27
+            runner: xcode-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: System
+        run: sw_vers && uname -m
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build -p monomail --examples --bins
+      - name: Tests
+        run: cargo test --workspace -- --test-threads=2
+      - name: Tour
+        timeout-minutes: 10
+        env:
+          MONOMAIL_SUPPORT_DIR: ${{ runner.temp }}/support
+        run: |
+          mkdir -p "$MONOMAIL_SUPPORT_DIR"
+          cargo run -p monomail --example tour -- "$RUNNER_TEMP/tour"
+          ls -R "$RUNNER_TEMP/tour"
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tour-${{ matrix.runner }}
+          path: ${{ runner.temp }}/tour
+          if-no-files-found: warn
