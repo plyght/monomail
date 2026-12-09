@@ -17,6 +17,7 @@ mod native_view;
 mod palettes;
 pub mod preferences;
 mod reader;
+mod session;
 mod settings;
 mod sidebar;
 #[allow(dead_code, reason = "copied whole from Monodrive's toolkit")]
@@ -82,6 +83,12 @@ const EVERY: Duration = Duration::from_secs(5 * 60);
 pub fn run() {
     let platform = gpui_platform::current_platform(false);
     let app = gpui::Application::with_platform(platform).with_assets(assets::Assets);
+    // The Dock icon brings back the window that closed last.
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() && cx.has_global::<Shared>() {
+            open_window_with(session::last_closed(cx), cx);
+        }
+    });
     app.run(move |cx: &mut App| {
         preferences::init(cx);
         cx.set_reduce_motion(motion::system_reduces());
@@ -114,16 +121,32 @@ pub fn run() {
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-        cx.on_action(|_: &NewWindow, cx| open_window(cx));
+        cx.on_action(|_: &NewWindow, cx| open_window_with(None, cx));
         cx.on_action(|_: &CloseWindow, cx| on_front_window(cx, Window::remove_window));
         cx.on_action(|_: &Minimize, cx| on_front_window(cx, |window| window.minimize_window()));
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+        cx.on_window_closed(|cx, window| {
+            session::forget(window.as_u64(), cx);
+            // On macOS mail keeps syncing with no window open, as Finder
+            // keeps running; the Dock brings one back. Elsewhere nothing
+            // would, so the app ends with its last window.
+            if cx.windows().is_empty() && !cfg!(target_os = "macos") {
                 cx.quit();
             }
         })
         .detach();
-        open_window(cx);
+        let saved = session::path().and_then(|path| {
+            let saved = session::load(&path);
+            session::init(path, cx);
+            saved
+        });
+        match saved {
+            Some(saved) => {
+                for state in saved.windows {
+                    open_window_with(Some(state), cx);
+                }
+            }
+            None => open_window_with(None, cx),
+        }
     });
 }
 
@@ -138,19 +161,34 @@ fn on_front_window(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
 
 /// Opens a mail window, moved along from the ones already showing.
 pub fn open_window(cx: &mut App) {
+    open_window_with(None, cx);
+}
+
+/// Opens a mail window on `state`, where it was if that's still on a
+/// screen, or else moved along from the ones already showing.
+fn open_window_with(state: Option<session::WindowState>, cx: &mut App) {
     let others = cx.windows().len() as f32;
-    let bounds = cx
-        .primary_display()
-        .or_else(|| cx.displays().into_iter().next())
-        .map(|display| {
-            let screen = display.visible_bounds();
-            let width = px(1280.).min(screen.size.width * 0.9);
-            let height = px(820.).min(screen.size.height * 0.9);
-            let mut bounds = gpui::Bounds::centered_at(screen.center(), size(width, height));
-            bounds.origin.x += px(24. * others);
-            bounds.origin.y += px(24. * others);
-            WindowBounds::Windowed(bounds)
-        });
+    let saved = state.as_ref().and_then(|s| s.frame).and_then(|f| {
+        let bounds = gpui::Bounds::new(point(px(f.x), px(f.y)), size(px(f.width), px(f.height)));
+        // At least a corner of it on a screen still connected.
+        cx.displays()
+            .iter()
+            .any(|d| d.bounds().intersects(&bounds))
+            .then_some(WindowBounds::Windowed(bounds))
+    });
+    let bounds = saved.or_else(|| {
+        cx.primary_display()
+            .or_else(|| cx.displays().into_iter().next())
+            .map(|display| {
+                let screen = display.visible_bounds();
+                let width = px(1280.).min(screen.size.width * 0.9);
+                let height = px(820.).min(screen.size.height * 0.9);
+                let mut bounds = gpui::Bounds::centered_at(screen.center(), size(width, height));
+                bounds.origin.x += px(24. * others);
+                bounds.origin.y += px(24. * others);
+                WindowBounds::Windowed(bounds)
+            })
+    });
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: bounds,
@@ -169,7 +207,13 @@ pub fn open_window(cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
-            let view = cx.new(|cx| window::MailWindow::new(window, cx));
+            let view = cx.new(|cx| {
+                let mut view = window::MailWindow::new(window, cx);
+                if let Some(state) = &state {
+                    view.restore(state, cx);
+                }
+                view
+            });
             window.focus(&view.focus_handle(cx), cx);
             traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT * window.content_zoom());
             view.update(cx, |_, cx| {

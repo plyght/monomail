@@ -205,6 +205,10 @@ impl MailWindow {
             _events: heard,
         };
         this.reload_now(cx);
+        // Moving or sizing the window draws nothing new, but the session
+        // keeps where it is.
+        cx.observe_window_bounds(window, |_, _, cx| cx.notify())
+            .detach();
         window.focus(&this.focus, cx);
         // A first look: no accounts yet means Settings opens on adding one.
         if this.accounts.is_empty() {
@@ -239,6 +243,51 @@ impl MailWindow {
 
     /// Reads the accounts, mailboxes and list again, at once: for the first
     /// frame, and for snapshots.
+    /// Comes back to what a window showed when the app last ran.
+    pub(crate) fn restore(&mut self, state: &crate::session::WindowState, cx: &mut Context<Self>) {
+        let place = Place::from(&state.place);
+        // A mailbox since deleted means the inbox.
+        self.place = match place {
+            Place::Mailbox(id) if !self.mailboxes.iter().any(|m| m.id == id) => {
+                Place::Unified(Role::Inbox)
+            }
+            place => place,
+        };
+        if !state.query.is_empty() {
+            let query = state.query.as_str();
+            self.search.update(cx, |field, cx| {
+                field.set_text(query, query.len()..query.len(), cx)
+            });
+        }
+        self.query = state.query.clone();
+        self.reload_now(cx);
+        if let Some(id) = state.open
+            && let Some(at) = self.row_ids().iter().position(|row| *row == id)
+        {
+            self.selected = vec![id];
+            self.cursor = Some(at);
+            self.list_scroll
+                .scroll_to_item(at, gpui::ScrollStrategy::Center);
+            self.open_message(id, cx);
+        }
+    }
+
+    /// What a relaunch comes back to.
+    fn session_state(&self, window: &Window) -> crate::session::WindowState {
+        let bounds = window.window_bounds().get_bounds();
+        crate::session::WindowState {
+            place: (&self.place).into(),
+            query: self.query.clone(),
+            open: self.open.as_ref().map(|o| o.message),
+            frame: Some(crate::session::Frame {
+                x: f32::from(bounds.origin.x),
+                y: f32::from(bounds.origin.y),
+                width: f32::from(bounds.size.width),
+                height: f32::from(bounds.size.height),
+            }),
+        }
+    }
+
     pub fn reload_now(&mut self, cx: &mut Context<Self>) {
         let request = self.list_request();
         let loaded = load(&self.mail, &self.place, &request);
@@ -919,6 +968,8 @@ fn load(mail: &Mail, place: &Place, request: &List) -> Loaded {
 
 impl Render for MailWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.session_state(window);
+        crate::session::update(window.window_handle().window_id().as_u64(), state, cx);
         let prefs = cx.global::<Preferences>().clone();
         let system_light = matches!(
             window.appearance(),
