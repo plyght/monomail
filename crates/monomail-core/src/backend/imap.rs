@@ -94,7 +94,18 @@ impl Imap {
             // certificate; nothing leaves the machine.
             .danger_skip_tls_verify(imap.is_local())
             .connect()
-            .map_err(imap_error)?;
+            .map_err(|e| match e {
+                imap::Error::Io(io)
+                    if imap.is_local() && io.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
+                    network(format!(
+                        "Nothing answers on this computer's port {}. If this is Proton Mail \
+                         Bridge, open it and check it's signed in.",
+                        imap.port
+                    ))
+                }
+                e => imap_error(e),
+            })?;
         let session = match &credential {
             Credential::Password(password) => {
                 client.login(&user, password).map_err(|(e, _)| auth(e))?
@@ -135,23 +146,25 @@ impl Imap {
 
     fn folders(&mut self) -> Result<Vec<RemoteMailbox>> {
         let names = self.session.list(Some(""), Some("*")).map_err(imap_error)?;
-        Ok(names
-            .iter()
-            .filter(|n| !n.attributes().contains(&NameAttribute::NoSelect))
-            .map(|n| {
-                let delimiter = n.delimiter().unwrap_or("/");
-                let path = decode_utf7(n.name()).replace(delimiter, "/");
-                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                RemoteMailbox {
-                    remote: n.name().to_string(),
-                    role: role_of(n.name(), &name, n.attributes()),
-                    name,
-                    path,
-                    is_label: false,
-                    color: None,
-                }
-            })
-            .collect())
+        Ok(tidy(
+            names
+                .iter()
+                .filter(|n| !n.attributes().contains(&NameAttribute::NoSelect))
+                .map(|n| {
+                    let delimiter = n.delimiter().unwrap_or("/");
+                    let path = decode_utf7(n.name()).replace(delimiter, "/");
+                    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                    RemoteMailbox {
+                        remote: n.name().to_string(),
+                        role: role_of(n.name(), &name, n.attributes()),
+                        name,
+                        path,
+                        is_label: false,
+                        color: None,
+                    }
+                })
+                .collect(),
+        ))
     }
 
     fn sync_folder(
@@ -404,6 +417,35 @@ fn flags_of(flags: &[Flag]) -> Flags {
         }
     }
     out
+}
+
+/// The folders worth keeping, as the user should see them.
+///
+/// - A Starred folder is left out: starring is a flag, and the Starred view
+///   reads it from every folder.
+/// - All Mail is left out where an Archive folder holds what's archived, as
+///   with Proton Mail Bridge, so each message isn't fetched twice. Gmail
+///   over IMAP keeps it, since its archive is All Mail.
+/// - Proton Mail Bridge nests the user's folders under `Folders/` and their
+///   labels, which are copies, under `Labels/`: they show without the prefix,
+///   and the labels as labels.
+fn tidy(folders: Vec<RemoteMailbox>) -> Vec<RemoteMailbox> {
+    let archive = folders.iter().any(|f| f.role == Role::Archive);
+    folders
+        .into_iter()
+        .filter(|f| f.role != Role::Starred && !(archive && f.role == Role::All))
+        .map(|mut f| {
+            for (prefix, label) in [("Folders/", false), ("Labels/", true)] {
+                if let Some(rest) = f.path.strip_prefix(prefix)
+                    && f.role == Role::Custom
+                {
+                    f.path = rest.to_string();
+                    f.is_label = label;
+                }
+            }
+            f
+        })
+        .collect()
 }
 
 /// A folder's role, from its SPECIAL-USE attribute or, failing that, the
@@ -674,6 +716,45 @@ mod tests {
         );
         assert_eq!(role_of("Deleted Items", "Deleted Items", &[]), Role::Trash);
         assert_eq!(role_of("Receipts", "Receipts", &[]), Role::Custom);
+    }
+
+    #[test]
+    fn proton_bridge_folders_show_as_proton_shows_them() {
+        let folder = |remote: &str, role: Role| RemoteMailbox {
+            remote: remote.into(),
+            name: remote.rsplit('/').next().unwrap().into(),
+            path: remote.into(),
+            role,
+            is_label: false,
+            color: None,
+        };
+        let tidied = tidy(vec![
+            folder("INBOX", Role::Inbox),
+            folder("Archive", Role::Archive),
+            folder("All Mail", Role::All),
+            folder("Starred", Role::Starred),
+            folder("Folders/Receipts", Role::Custom),
+            folder("Labels/Travel", Role::Custom),
+        ]);
+        let shown: Vec<(&str, &str, bool)> = tidied
+            .iter()
+            .map(|f| (f.remote.as_str(), f.path.as_str(), f.is_label))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("INBOX", "INBOX", false),
+                ("Archive", "Archive", false),
+                ("Folders/Receipts", "Receipts", false),
+                ("Labels/Travel", "Travel", true),
+            ]
+        );
+        // Gmail over IMAP: All Mail is the archive, so it stays.
+        let gmail = tidy(vec![
+            folder("INBOX", Role::Inbox),
+            folder("[Gmail]/All Mail", Role::All),
+        ]);
+        assert_eq!(gmail.len(), 2);
     }
 
     #[test]
