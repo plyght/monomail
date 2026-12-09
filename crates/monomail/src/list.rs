@@ -29,15 +29,23 @@ impl MailWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let unread = match &self.rows {
-            Rows::Mail(rows) => rows.iter().filter(|r| !r.flags.seen).count(),
+        // The mailbox's own counts, not just the rows read so far.
+        let unread = match (&self.rows, &self.place) {
+            (Rows::Mail(_), Place::Unified(role)) => self.unread_in(*role) as usize,
+            (Rows::Mail(_), Place::Mailbox(id)) => self
+                .mailboxes
+                .iter()
+                .find(|m| m.id == *id)
+                .map_or(0, |m| m.unread as usize),
+            (Rows::Mail(rows), _) => rows.iter().filter(|r| !r.flags.seen).count(),
             _ => 0,
         };
         let total = self.rows.len();
+        let plus = if self.more { "+" } else { "" };
         let subtitle = match &self.rows {
-            _ if !self.query.is_empty() => format!("{total} found"),
+            _ if !self.query.is_empty() => format!("{total}{plus} found"),
             Rows::Mail(_) if unread > 0 => format!("{unread} unread"),
-            Rows::Mail(_) => format!("{total} conversations"),
+            Rows::Mail(_) => format!("{total}{plus} conversations"),
             Rows::Drafts(_) => format!("{total} drafts"),
             Rows::Outbox(_) => format!("{total} waiting"),
         };
@@ -121,6 +129,9 @@ impl MailWindow {
             "rows",
             count,
             cx.processor(move |this, range: Range<usize>, _, cx| {
+                if range.end + 60 >= count {
+                    this.want_more(cx);
+                }
                 range
                     .map(|index| this.list_row(index, height, cx).into_any_element())
                     .collect::<Vec<_>>()

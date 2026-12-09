@@ -16,7 +16,7 @@ use gpui::{
 use monomail_core::accounts::Account;
 use monomail_core::actions::{Action, Undo};
 use monomail_core::compose::Draft;
-use monomail_core::model::{AccountId, Mailbox, MailboxId, MessageId, Role, Summary};
+use monomail_core::model::{AccountId, Mailbox, MailboxId, MessageId, Role, Summary, ThreadId};
 use monomail_core::search;
 use monomail_core::service::Mail;
 use monomail_core::store::{List, Outgoing, View};
@@ -109,6 +109,16 @@ pub struct MailWindow {
     pub(crate) drafts_count: usize,
     pub(crate) outbox_count: usize,
     pub(crate) resizing: Option<Divider>,
+    /// Whether rows older than the last loaded one exist.
+    pub(crate) more: bool,
+    /// The next page being read, while the list nears its end.
+    paging: Option<Task<()>>,
+    /// The rows of places seen lately, shown at once on going back.
+    seen: crate::cache::Lru<Place, Vec<Summary>>,
+    /// Conversations opened or read ahead, by the row they open from.
+    pub(crate) threads: crate::cache::Lru<MessageId, (ThreadId, Vec<Summary>)>,
+    /// Bodies laid out, by message and whether remote content was let in.
+    pub(crate) rendered: crate::cache::Lru<(MessageId, bool), std::rc::Rc<crate::reader::Rendered>>,
     loading: Option<Task<()>>,
     reload_waiting: Option<Task<()>>,
     serial: u64,
@@ -142,6 +152,7 @@ impl MailWindow {
                 if query != this.query {
                     this.query = query;
                     this.limit = PAGE;
+                    this.paging = None;
                     this.reload(cx);
                 }
             },
@@ -177,6 +188,11 @@ impl MailWindow {
             drafts_count: 0,
             outbox_count: 0,
             resizing: None,
+            more: false,
+            paging: None,
+            seen: crate::cache::Lru::new(16),
+            threads: crate::cache::Lru::new(64),
+            rendered: crate::cache::Lru::new(48),
             loading: None,
             reload_waiting: None,
             serial: 0,
@@ -246,6 +262,7 @@ impl MailWindow {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.loading = None;
                 if this.place == place {
                     this.land(loaded, cx);
                 }
@@ -269,11 +286,57 @@ impl MailWindow {
         }));
     }
 
+    /// Reads the page after the last row, when the list scrolls near its
+    /// end: an endless list that never reads more than it shows.
+    pub(crate) fn want_more(&mut self, cx: &mut Context<Self>) {
+        if !self.more || self.paging.is_some() || self.loading.is_some() {
+            return;
+        }
+        let Rows::Mail(rows) = &self.rows else {
+            return;
+        };
+        let Some(last) = rows.last() else {
+            return;
+        };
+        let mut request = self.list_request();
+        request.limit = PAGE;
+        request.after = Some((last.date, last.id));
+        let (mail, place, query) = (self.mail.clone(), self.place.clone(), self.query.clone());
+        self.paging = Some(cx.spawn(async move |this, cx| {
+            let page = cx
+                .background_spawn(async move { mail.list(&request) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.paging = None;
+                if this.place != place || this.query != query {
+                    return;
+                }
+                let Ok(page) = page else {
+                    this.more = false;
+                    return;
+                };
+                this.more = page.len() >= PAGE;
+                if let Rows::Mail(rows) = &mut this.rows {
+                    let have: HashSet<MessageId> = rows.iter().map(|r| r.id).collect();
+                    rows.extend(page.into_iter().filter(|r| !have.contains(&r.id)));
+                    this.limit = rows.len().max(PAGE);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     fn land(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
         self.accounts = loaded.accounts;
         self.mailboxes = loaded.mailboxes;
         self.drafts_count = loaded.drafts;
         self.outbox_count = loaded.outbox;
+        self.more = loaded.full;
+        if let Rows::Mail(rows) = &loaded.rows
+            && self.query.is_empty()
+        {
+            self.seen.put(self.place.clone(), rows.clone());
+        }
         self.rows = loaded.rows;
         let ids = self.row_ids();
         self.selected.retain(|id| ids.contains(id));
@@ -375,6 +438,13 @@ impl MailWindow {
         self.selected.clear();
         self.cursor = None;
         self.open = None;
+        self.paging = None;
+        // Seen before: show what it held at once, and bring it up to date
+        // behind that.
+        if let Some(rows) = self.seen.get(&self.place) {
+            self.limit = rows.len().max(PAGE);
+            self.rows = Rows::Mail(rows.clone());
+        }
         self.list_scroll
             .scroll_to_item(0, gpui::ScrollStrategy::Top);
         self.reload(cx);
@@ -494,6 +564,16 @@ impl MailWindow {
         let targets = self.targets();
         if targets.is_empty() {
             return;
+        }
+        // Read and star show at once, before the store hears of them.
+        if let Rows::Mail(rows) = &mut self.rows {
+            for row in rows.iter_mut().filter(|r| targets.contains(&r.id)) {
+                match action {
+                    Action::Read { read } => row.flags.seen = read,
+                    Action::Star { starred } => row.flags.flagged = starred,
+                    _ => {}
+                }
+            }
         }
         let leaves = leaves_list(&action, &self.place);
         if leaves && let Rows::Mail(rows) = &mut self.rows {
@@ -801,6 +881,8 @@ fn short(subject: &str) -> String {
 }
 
 pub(crate) struct Loaded {
+    /// Whether the list filled its page, so more may follow.
+    full: bool,
     accounts: Vec<Account>,
     mailboxes: Vec<Mailbox>,
     rows: Rows,
@@ -821,6 +903,7 @@ fn load(mail: &Mail, place: &Place, request: &List) -> Loaded {
         })),
     };
     Loaded {
+        full: matches!(&rows, Rows::Mail(r) if r.len() >= request.limit),
         accounts: mail.accounts(),
         mailboxes: mail.mailboxes(None).unwrap_or_default(),
         rows,

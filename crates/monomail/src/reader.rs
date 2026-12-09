@@ -57,12 +57,41 @@ impl Open {
     }
 }
 
+/// Which of a conversation's messages show open: the newest, and every one
+/// not yet read.
+fn expand(summaries: &[Summary]) -> HashSet<MessageId> {
+    summaries
+        .iter()
+        .filter(|s| !s.flags.seen)
+        .map(|s| s.id)
+        .chain(summaries.last().map(|s| s.id))
+        .collect()
+}
+
+/// Reads a body and lays it out, off the UI thread.
+fn render(
+    mail: &monomail_core::service::Mail,
+    id: MessageId,
+    remote: bool,
+) -> Result<Rendered, String> {
+    let reading = mail.read(id, remote).map_err(|e| e.message)?;
+    let blocks = match (&reading.html, &reading.message.text) {
+        (Some(clean), _) => html::to_blocks(&clean.html),
+        (None, Some(text)) => html::text_to_blocks(text),
+        (None, None) => Vec::new(),
+    };
+    Ok(Rendered { reading, blocks })
+}
+
 impl MailWindow {
     pub(crate) fn open_message(&mut self, message: MessageId, cx: &mut Context<Self>) {
         if self.open.as_ref().is_some_and(|o| o.message == message) {
             return;
         }
-        self.open = Some(Open {
+        let mark_read = cx
+            .global::<crate::preferences::Preferences>()
+            .mark_read_on_open;
+        let mut open = Open {
             message,
             thread: None,
             summaries: Vec::new(),
@@ -71,91 +100,198 @@ impl MailWindow {
             scroll: ScrollHandle::new(),
             #[cfg(target_os = "macos")]
             page: Rc::default(),
-        });
+        };
+        // Read before, or read ahead: show it now, and check it behind that.
+        let cached = self.threads.get(&message).cloned();
+        if let Some((thread, summaries)) = &cached {
+            open.thread = Some(*thread);
+            open.expanded = expand(summaries);
+            open.summaries = summaries.clone();
+            open.scroll
+                .scroll_to_item(open.summaries.len().saturating_sub(1));
+        }
+        for id in open.expanded.clone() {
+            if let Some(rendered) = self.rendered.get(&(id, false)) {
+                open.bodies.insert(id, Body::Ready(rendered.clone()));
+            }
+        }
+        let known: HashSet<MessageId> = open.bodies.keys().copied().collect();
+        self.open = Some(open);
+        if mark_read
+            && let crate::window::Rows::Mail(rows) = &mut self.rows
+            && let Some(row) = rows.iter_mut().find(|r| r.id == message)
+        {
+            row.flags.seen = true;
+        }
         let mail = self.mail.clone();
-        let mark_read = cx
-            .global::<crate::preferences::Preferences>()
-            .mark_read_on_open;
+        let from_cache = cached.is_some();
+        // One trip: the conversation, its open bodies, and marking it read.
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
                     let thread = mail.thread_of(message)?;
                     let summaries = mail.thread(thread)?;
-                    if mark_read && summaries.iter().any(|s| !s.flags.seen) {
+                    let expanded = expand(&summaries);
+                    let unread = summaries.iter().any(|s| !s.flags.seen);
+                    let bodies: Vec<_> = expanded
+                        .iter()
+                        .filter(|id| !known.contains(id))
+                        .map(|&id| (id, render(&mail, id, false)))
+                        .collect();
+                    if mark_read && unread {
                         let _ = mail.act(&[message], &Action::Read { read: true });
                     }
-                    Ok::<_, monomail_core::Error>((thread, summaries))
+                    Ok::<_, monomail_core::Error>((thread, summaries, expanded, bodies))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let (thread, mut summaries, expanded, bodies) = match loaded {
+                    Ok(loaded) => loaded,
+                    Err(e) => {
+                        if let Some(open) = this.open.as_mut().filter(|o| o.message == message) {
+                            open.bodies.insert(message, Body::Failed(e.message));
+                            cx.notify();
+                        }
+                        return;
+                    }
+                };
+                let bodies: Vec<(MessageId, Result<Rc<Rendered>, String>)> = bodies
+                    .into_iter()
+                    .map(|(id, read)| (id, read.map(Rc::new)))
+                    .collect();
+                for (id, read) in &bodies {
+                    if let Ok(rendered) = read {
+                        this.rendered.put((*id, false), rendered.clone());
+                    }
+                }
+                let mut cached = summaries.clone();
+                if mark_read {
+                    for s in &mut cached {
+                        s.flags.seen = true;
+                    }
+                }
+                this.threads.put(message, (thread, cached));
                 let Some(open) = this.open.as_mut().filter(|o| o.message == message) else {
                     return;
                 };
-                match loaded {
-                    Ok((thread, summaries)) => {
-                        // The newest, and every one not yet read, open.
-                        open.expanded = summaries
-                            .iter()
-                            .filter(|s| !s.flags.seen)
-                            .map(|s| s.id)
-                            .chain(summaries.last().map(|s| s.id))
-                            .collect();
-                        open.thread = Some(thread);
-                        open.summaries = summaries;
-                        let wanted: Vec<MessageId> = open.expanded.iter().copied().collect();
-                        if let Some(last) = open.summaries.last() {
-                            open.scroll
-                                .scroll_to_item(open.summaries.len().saturating_sub(1));
-                            let _ = last;
-                        }
-                        for id in wanted {
-                            this.load_body(id, false, cx);
-                        }
-                        if mark_read {
-                            this.reload(cx);
-                        }
-                    }
-                    Err(e) => {
-                        open.bodies.insert(message, Body::Failed(e.message));
+                if from_cache {
+                    // Keep what was opened; open only what's new since.
+                    let new = summaries
+                        .iter()
+                        .filter(|s| !open.summaries.iter().any(|o| o.id == s.id))
+                        .map(|s| s.id);
+                    open.expanded.extend(new.collect::<Vec<_>>());
+                } else {
+                    open.expanded = expanded;
+                    open.scroll
+                        .scroll_to_item(summaries.len().saturating_sub(1));
+                }
+                if mark_read {
+                    for s in &mut summaries {
+                        s.flags.seen = true;
                     }
                 }
+                open.thread = Some(thread);
+                open.summaries = summaries;
+                for (id, read) in bodies {
+                    open.bodies.insert(
+                        id,
+                        match read {
+                            Ok(rendered) => Body::Ready(rendered),
+                            Err(e) => Body::Failed(e),
+                        },
+                    );
+                }
+                let missing: Vec<MessageId> = open
+                    .expanded
+                    .iter()
+                    .filter(|id| !open.bodies.contains_key(id))
+                    .copied()
+                    .collect();
+                for id in missing {
+                    this.load_body(id, false, cx);
+                }
+                this.prefetch_near(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
+    /// Reads the conversations either side of the cursor ahead of time, so
+    /// stepping to them shows them at once.
+    pub(crate) fn prefetch_near(&mut self, cx: &mut Context<Self>) {
+        let (Some(at), crate::window::Rows::Mail(rows)) = (self.cursor, &self.rows) else {
+            return;
+        };
+        let near: Vec<MessageId> = [at + 1, at.wrapping_sub(1)]
+            .into_iter()
+            .filter_map(|i| rows.get(i))
+            .map(|r| r.id)
+            .filter(|id| !self.threads.contains(id))
+            .collect();
+        if near.is_empty() {
+            return;
+        }
+        let mail = self.mail.clone();
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    near.into_iter()
+                        .filter_map(|id| {
+                            let thread = mail.thread_of(id).ok()?;
+                            let summaries = mail.thread(thread).ok()?;
+                            let bodies: Vec<_> = expand(&summaries)
+                                .into_iter()
+                                .filter_map(|b| Some((b, render(&mail, b, false).ok()?)))
+                                .collect();
+                            Some((id, thread, summaries, bodies))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, _| {
+                for (id, thread, summaries, bodies) in read {
+                    this.threads.put(id, (thread, summaries));
+                    for (b, rendered) in bodies {
+                        this.rendered.put((b, false), Rc::new(rendered));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn load_body(&mut self, id: MessageId, remote: bool, cx: &mut Context<Self>) {
+        let cached = self.rendered.get(&(id, remote)).cloned();
         let Some(open) = self.open.as_mut() else {
             return;
         };
         if !remote && matches!(open.bodies.get(&id), Some(Body::Ready(_) | Body::Loading)) {
             return;
         }
+        if let Some(rendered) = cached {
+            open.bodies.insert(id, Body::Ready(rendered));
+            cx.notify();
+            return;
+        }
         open.bodies.insert(id, Body::Loading);
         let mail = self.mail.clone();
         cx.spawn(async move |this, cx| {
             let read = cx
-                .background_spawn(async move {
-                    mail.read(id, remote).map(|reading| {
-                        let blocks = match (&reading.html, &reading.message.text) {
-                            (Some(clean), _) => html::to_blocks(&clean.html),
-                            (None, Some(text)) => html::text_to_blocks(text),
-                            (None, None) => Vec::new(),
-                        };
-                        Rendered { reading, blocks }
-                    })
-                })
+                .background_spawn(async move { render(&mail, id, remote) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let body = match read {
+                    Ok(rendered) => {
+                        let rendered = Rc::new(rendered);
+                        this.rendered.put((id, remote), rendered.clone());
+                        Body::Ready(rendered)
+                    }
+                    Err(e) => Body::Failed(e),
+                };
                 if let Some(open) = this.open.as_mut() {
-                    open.bodies.insert(
-                        id,
-                        match read {
-                            Ok(rendered) => Body::Ready(Rc::new(rendered)),
-                            Err(e) => Body::Failed(e.message),
-                        },
-                    );
+                    open.bodies.insert(id, body);
                     cx.notify();
                 }
             });

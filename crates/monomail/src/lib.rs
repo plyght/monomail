@@ -2,6 +2,7 @@
 //! example builds windows from here.
 
 pub mod assets;
+mod cache;
 pub mod commands;
 mod composer;
 mod format;
