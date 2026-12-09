@@ -50,6 +50,15 @@ jobs:
             [ -e "$f" ] && sips -s format png "$f" --out "${f%.tiff}.png" >/dev/null && rm "$f"
           done
           ls -R "$RUNNER_TEMP/tour"
+      - name: App icon
+        if: always()
+        run: |
+          xcodebuild -version
+          scripts/bundle
+          MONOMAIL_VERSION=0.1.0 scripts/bundle
+          mkdir -p "$RUNNER_TEMP/tour/icon"
+          sips -s format png "target/debug/Monomail (Dev).app/Contents/Resources/app-icon.icns" --out "$RUNNER_TEMP/tour/icon/dev.png"
+          sips -s format png "target/debug/Monomail.app/Contents/Resources/app-icon.icns" --out "$RUNNER_TEMP/tour/icon/release.png"
       - name: Screenshots
         if: always()
         uses: actions/upload-artifact@v4

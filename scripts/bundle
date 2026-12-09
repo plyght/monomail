@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Builds Monomail and wraps it in Monomail.app with the app icon, so macOS
+# shows it in the Dock and Finder. Doesn't launch it.
+#
+#   scripts/bundle             target/debug/Monomail (Dev).app
+#   scripts/bundle --release   target/release/Monomail (Dev).app
+#
+# With MONOMAIL_VERSION set it makes Monomail.app, with the release icon.
+# Compiling the icon takes Xcode 26 or newer.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+profile=debug
+build=()
+case "${1:-}" in
+  "") ;;
+  --release) profile=release; build=(--release --locked) ;;
+  *) echo "usage: scripts/bundle [--release]" >&2; exit 2 ;;
+esac
+
+cargo build -p monomail ${build[@]+"${build[@]}"}
+
+version=${MONOMAIL_VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)}
+art=assets/prod
+name=Monomail
+id=dev.donnes.monomail
+# A dev build has its own name, icon and bundle ID, so macOS keeps its
+# permissions and Dock place apart from the app's.
+if [[ -z ${MONOMAIL_VERSION:-} ]]; then
+  art=assets/dev
+  name="Monomail (Dev)"
+  id=dev.donnes.monomail.dev
+fi
+# The Dock titles an app by its bundle's file name, not its Info.plist.
+app="target/$profile/$name.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+# Replace the binary's inode, so macOS doesn't reuse an older signature cache.
+cp "target/$profile/monomail" "$app/Contents/MacOS/monomail.next"
+mv -f "$app/Contents/MacOS/monomail.next" "$app/Contents/MacOS/monomail"
+
+# macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers
+# older releases. Both compile from the Icon Composer project.
+icon=$(mktemp -d "target/bundle-icon.XXXXXX")
+trap 'rm -r "$icon"' EXIT
+xcrun actool "$art/app-icon.icon" \
+  --compile "$icon" \
+  --platform macosx \
+  --minimum-deployment-target 14.0 \
+  --app-icon app-icon \
+  --output-partial-info-plist "$icon/icon.plist" >/dev/null
+# actool exits 0 without writing an icon when it can't read the project.
+if [[ ! -f "$icon/Assets.car" || ! -f "$icon/app-icon.icns" ]]; then
+  echo "actool wrote no app icon; compiling an Icon Composer project takes Xcode 26 or newer" >&2
+  exit 1
+fi
+mv -f "$icon/Assets.car" "$icon/app-icon.icns" "$app/Contents/Resources/"
+
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>monomail</string>
+<key>CFBundleIdentifier</key><string>$id</string>
+<key>CFBundleName</key><string>$name</string>
+<key>CFBundleDisplayName</key><string>$name</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>${version%%-*}</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleIconFile</key><string>app-icon</string>
+<key>CFBundleIconName</key><string>app-icon</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+
+# Sign it ad hoc, so macOS keeps the keychain's "Always Allow" for it.
+codesign --force --sign - "$app" >/dev/null 2>&1 || true
+echo "$app"

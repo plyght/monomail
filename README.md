@@ -43,7 +43,11 @@ cargo run -p monomail                # the app
 cargo run -p monomail -- mcp         # the MCP server on stdio
 cargo run -p monomail --example snapshot   # PNGs of the window, made-up mail
 scripts/check                        # format, clippy and tests
+scripts/bundle                       # macOS: Monomail (Dev).app, with its icon
 ```
+
+The app icon is an Icon Composer project in `assets/prod` (release builds)
+and `assets/dev` (dev builds); compiling it takes Xcode 26 or newer.
 
 On Linux, GPUI needs the usual Wayland or X11, Vulkan and font
 development packages.
