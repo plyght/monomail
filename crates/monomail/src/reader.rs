@@ -418,8 +418,15 @@ impl MailWindow {
             theme::tip_below(theme::icon_button(id, label, icon, has), label)
         };
         let solo = self.solo;
+        // A rounded card starts below the window's top edge; its toolbar is
+        // shorter by that much, so its buttons stay level with the title bar.
+        let inset = !solo
+            && cx
+                .global::<crate::preferences::Preferences>()
+                .workspace_style
+                == crate::preferences::WorkspaceStyle::Rounded;
         crate::theme::drag_area()
-            .h(px(theme::TITLE_BAR_HEIGHT))
+            .h(px(theme::TITLE_BAR_HEIGHT - if inset { 16. } else { 0. }))
             .flex_shrink_0()
             .px_2()
             // Clear of the traffic lights, in a window of its own.

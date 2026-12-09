@@ -22,6 +22,26 @@ pub enum Preview {
     Two,
 }
 
+/// When the reader pane takes its place beside the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderPane {
+    /// Only while a conversation is open; the list has the room otherwise.
+    #[default]
+    WhenReading,
+    Always,
+}
+
+/// The panes as rounded cards with space between, or edge to edge, as in
+/// Monodrive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceStyle {
+    #[default]
+    Rounded,
+    Boxy,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -47,6 +67,8 @@ pub struct Preferences {
     pub advance_to_older: bool,
     /// Ask before sending a message that mentions an attachment it hasn't.
     pub check_attachments: bool,
+    pub reader_pane: ReaderPane,
+    pub workspace_style: WorkspaceStyle,
 }
 
 impl Default for Preferences {
@@ -68,6 +90,8 @@ impl Default for Preferences {
             mark_read_on_open: true,
             advance_to_older: true,
             check_attachments: true,
+            reader_pane: ReaderPane::WhenReading,
+            workspace_style: WorkspaceStyle::Rounded,
         }
     }
 }

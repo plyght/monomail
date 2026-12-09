@@ -1228,6 +1228,11 @@ impl Render for MailWindow {
             .min(room - READER_MIN)
             .max(*preferences::LIST_WIDTHS.start());
         self.narrow_reader = room - list_width < 520.;
+        let boxy = prefs.workspace_style == preferences::WorkspaceStyle::Boxy;
+        // With nothing to read, the list has the room.
+        let reading = prefs.reader_pane == preferences::ReaderPane::Always
+            || self.open.is_some()
+            || self.selected.len() > 1;
         let root = root
             .when(prefs.show_sidebar, |d| {
                 d.child(
@@ -1245,40 +1250,52 @@ impl Render for MailWindow {
                     .min_w_0()
                     .h_full()
                     .flex()
-                    .pr_2()
-                    .pb_2()
+                    // The same space above, beside and below a rounded card.
+                    .when(!boxy && reading, |d| d.pt_2().pr_2().pb_2())
+                    .when(!reading, |d| d.pr_2())
                     .when(!prefs.show_sidebar, |d| d.pl_2())
                     .child(
                         div()
-                            .w(px(list_width))
-                            .flex_shrink_0()
+                            .when(reading, |d| d.w(px(list_width)).flex_shrink_0())
+                            .when(!reading, |d| d.flex_1().min_w_0())
+                            // The list's header stays level with the title bar.
+                            .when(!boxy && reading, |d| d.mt(px(-8.)).mb(px(-8.)))
                             .h_full()
                             .flex()
                             .flex_col()
                             .child(self.list_header(window, cx))
                             .child(self.list_view(window, cx)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .rounded(px(theme::RADIUS_CARD))
-                            .bg(theme::pane_fill())
-                            .border_1()
-                            .border_color(theme::content(0.06))
-                            .overflow_hidden()
-                            .child(self.reader_view(window, cx)),
-                    ),
+                    .when(reading, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .bg(theme::pane_fill())
+                                .border_color(theme::content(0.06))
+                                .overflow_hidden()
+                                .map(|d| {
+                                    if boxy {
+                                        d.border_l_1()
+                                    } else {
+                                        d.rounded(px(theme::RADIUS_CARD)).border_1()
+                                    }
+                                })
+                                .child(self.reader_view(window, cx)),
+                        )
+                    }),
             )
             .child(self.divider(Divider::Sidebar, sidebar_width - 3., cx))
-            .child(self.divider(
-                Divider::List,
-                sidebar_width + list_width - 3. + if prefs.show_sidebar { 0. } else { 8. },
-                cx,
-            ))
+            .when(reading, |d| {
+                d.child(self.divider(
+                    Divider::List,
+                    sidebar_width + list_width - 3. + if prefs.show_sidebar { 0. } else { 8. },
+                    cx,
+                ))
+            })
             .children(self.toast_view(cx))
             .children(self.composer.clone())
             .children(self.settings.clone())
