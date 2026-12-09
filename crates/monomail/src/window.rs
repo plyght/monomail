@@ -104,6 +104,8 @@ pub struct MailWindow {
     pub(crate) cursor: Option<usize>,
     pub(crate) list_scroll: UniformListScrollHandle,
     pub(crate) open: Option<Open>,
+    /// Where a right click opened the message menu.
+    pub(crate) row_menu: Option<gpui::Point<gpui::Pixels>>,
     pub(crate) composer: Option<Entity<Composer>>,
     pub(crate) settings: Option<Entity<Settings>>,
     pub(crate) toast: Option<Toast>,
@@ -185,6 +187,7 @@ impl MailWindow {
             rows: Rows::Mail(Vec::new()),
             limit: PAGE,
             selected: Vec::new(),
+            row_menu: None,
             cursor: None,
             list_scroll: UniformListScrollHandle::new(),
             open: None,
@@ -559,6 +562,14 @@ impl MailWindow {
     }
 
     /// Chooses a row: alone, added to the choice, or the run up to it.
+    /// Closes the open conversation and clears the selection; the list
+    /// keeps its place.
+    pub(crate) fn close_message(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        self.selected.clear();
+        cx.notify();
+    }
+
     pub(crate) fn choose(
         &mut self,
         index: usize,
@@ -1160,12 +1171,16 @@ impl Render for MailWindow {
                         window.focus(&focus, cx);
                     }))
                     .on_action(cx.listener(|this, _: &ClearSearch, window, cx| {
-                        if this.toast.is_some() {
+                        if this.row_menu.is_some() {
+                            this.row_menu = None;
+                        } else if this.toast.is_some() {
                             this.toast = None;
                         } else if !this.query.is_empty() {
                             this.search.update(cx, |field, cx| field.clear(cx));
                         } else if this.selected.len() > 1 {
                             this.selected.clear();
+                        } else if this.open.is_some() {
+                            this.close_message(cx);
                         }
                         window.focus(&this.focus, cx);
                         cx.notify();
@@ -1305,6 +1320,7 @@ impl Render for MailWindow {
             .children(self.toast_view(cx))
             .children(self.composer.clone())
             .children(self.settings.clone())
+            .children(self.row_menu_view(cx))
             .when_some(self.resizing, |d, divider| {
                 d.on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {

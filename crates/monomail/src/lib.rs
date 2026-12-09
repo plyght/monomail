@@ -5,6 +5,7 @@ pub mod assets;
 mod cache;
 pub mod commands;
 mod composer;
+mod context_menu;
 mod format;
 #[allow(dead_code, reason = "copied whole from Monodrive's toolkit")]
 mod keys;

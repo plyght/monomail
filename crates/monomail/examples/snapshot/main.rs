@@ -7,7 +7,7 @@
 //! `html.png`, an HTML message with its remote images blocked;
 //! `attachment.png`; `invite.png`, a calendar invitation; `newsletter.png`,
 //! with its unsubscribe offer; `several.png`, three selected; `compose.png`;
-//! `settings.png`; `appearance.png`; `search.png`, the list searched; `no-sidebar.png`;
+//! `settings.png`; `appearance.png`; `search.png`, the list searched; `menu.png`, a right click's menu; `no-sidebar.png`;
 //! and `toast.png`, an archive with its undo. Then all of it again, light,
 //! in `target/snapshots/light`.
 
@@ -98,6 +98,15 @@ fn shoot(out: &Path, theme: Theme) -> gpui::Result<()> {
         root.update(cx, |this, cx| this.search_for("Kyoto", cx));
     })?;
     save(&mut cx, window, out, "search")?;
+
+    let window = open(&mut cx)?;
+    cx.update_window(window.into(), |root, window, cx| {
+        let root = root.downcast::<MailWindow>().expect("a mail window");
+        root.update(cx, |this, cx| {
+            this.open_row_menu(1, gpui::point(px(700.), px(260.)), window, cx)
+        });
+    })?;
+    save(&mut cx, window, out, "menu")?;
 
     let window = open(&mut cx)?;
     act(&mut cx, window, &ToggleSidebar)?;

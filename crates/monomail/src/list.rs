@@ -7,7 +7,8 @@ use crate::theme::{self, content};
 use crate::window::{MailWindow, Place, Rows};
 use gpui::Focusable;
 use gpui::{
-    ClickEvent, Context, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, uniform_list,
+    ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, SharedString, Window, div,
+    prelude::*, px, uniform_list,
 };
 use monomail_core::compose::Draft;
 use monomail_core::model::{Role, Summary};
@@ -183,6 +184,16 @@ impl MailWindow {
                 .is_some_and(|r| self.selected.contains(&r.id)),
             _ => self.cursor == Some(index),
         };
+        // A hairline between rows, but not against a selected one, whose
+        // own color divides it.
+        let next_selected = match &self.rows {
+            Rows::Mail(rows) => rows
+                .get(index + 1)
+                .is_some_and(|r| self.selected.contains(&r.id)),
+            _ => self.cursor == Some(index + 1),
+        };
+        let last = index + 1 >= self.rows.len();
+        let divided = !selected && !next_selected && !last;
         let body = match &self.rows {
             Rows::Mail(rows) => {
                 let sent = matches!(self.place, Place::Unified(Role::Sent))
@@ -212,13 +223,44 @@ impl MailWindow {
         };
         div()
             .id(("row", index))
+            .relative()
             .h(px(height))
             .px_2()
             .pb(px(theme::ROW_GAP))
             .cursor_pointer()
+            .when(divided, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(theme::ROW_GAP / 2. - 0.5))
+                        .left(px(18.))
+                        .right(px(18.))
+                        .h(px(1.))
+                        .bg(content(0.08)),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_row_menu(index, event.position, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let modifiers = event.modifiers();
                 window.focus(&this.focus, cx);
+                // Clicking the open conversation again closes it.
+                if event.click_count() == 1
+                    && !keys::primary(&modifiers)
+                    && !modifiers.shift
+                    && let Rows::Mail(rows) = &this.rows
+                    && let Some(row) = rows.get(index)
+                    && this.open.as_ref().is_some_and(|o| o.message == row.id)
+                    && this.selected == [row.id]
+                {
+                    this.close_message(cx);
+                    return;
+                }
                 // A second click opens the conversation in a window of its
                 // own, to read beside the list.
                 if event.click_count() == 2
