@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The checks to run before pushing: scripts/check [format|clippy|test]...
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+run() {
+  case "$1" in
+    format) cargo fmt --all --check ;;
+    clippy) cargo clippy --workspace --all-targets --locked -- -D warnings ;;
+    test) cargo test --workspace --locked -- --test-threads=2 ;;
+    *)
+      echo "usage: scripts/check [format|clippy|test]..." >&2
+      exit 2
+      ;;
+  esac
+}
+
+steps=("$@")
+if [[ ${#steps[@]} -eq 0 ]]; then
+  steps=(format clippy test)
+fi
+for step in "${steps[@]}"; do
+  run "$step"
+done
