@@ -200,6 +200,13 @@ impl Mail {
     /// password or refresh token goes to the keychain, never to disk in
     /// the clear.
     pub fn add_account(&self, mut account: Account, secret: &str) -> Result<Account> {
+        if let Protocol::ProtonApi { .. } = account.protocol {
+            let form = backend::proton::SignIn {
+                password: secret.to_string(),
+                ..Default::default()
+            };
+            return self.add_proton_account(account, &form);
+        }
         if account.id.0.is_empty() {
             account.id = self.accounts.new_id(&account.email);
         }
@@ -215,6 +222,33 @@ impl Mail {
             return Err(e);
         }
         self.accounts.save(account.clone())?;
+        if let Some(engine) = &self.engine {
+            engine.refresh();
+        }
+        Ok(account)
+    }
+
+    /// Signs in to Proton's API directly, without Bridge (experimental),
+    /// checks the mail keys unlock, then saves the account. `form` carries a
+    /// mailbox password for two-password mode, a two-factor code, and the
+    /// link of a human check done in the browser, as Proton asks for them;
+    /// each failure says which it needs.
+    pub fn add_proton_account(
+        &self,
+        mut account: Account,
+        form: &backend::proton::SignIn,
+    ) -> Result<Account> {
+        if !matches!(account.protocol, Protocol::ProtonApi { .. }) {
+            return Err(Error::invalid("That account doesn't use Proton's API."));
+        }
+        if account.id.0.is_empty() {
+            account.id = self.accounts.new_id(&account.email);
+        }
+        backend::proton::sign_in(&account, &self.secrets, form)?;
+        if let Err(e) = self.accounts.save(account.clone()) {
+            self.secrets.forget(&account.id);
+            return Err(e.into());
+        }
         if let Some(engine) = &self.engine {
             engine.refresh();
         }
@@ -705,6 +739,7 @@ impl Mail {
             Protocol::Imap { .. } => "IMAP",
             Protocol::Jmap { .. } => "JMAP",
             Protocol::Gmail => "Gmail",
+            Protocol::ProtonApi { .. } => "Proton (experimental)",
         }
     }
 }

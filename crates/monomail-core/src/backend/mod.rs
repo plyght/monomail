@@ -1,10 +1,12 @@
 //! What a mail server is to the rest of Monomail. Each backend writes what it
 //! finds straight into the [`Store`], since each syncs in its own way: IMAP by
-//! folder and UID, JMAP by state strings, Gmail by history id.
+//! folder and UID, JMAP by state strings, Gmail by history id, and Proton's
+//! API (experimental) by event id.
 
 pub mod gmail;
 pub mod imap;
 pub mod jmap;
+pub mod proton;
 pub mod smtp;
 
 use crate::accounts::{Account, Auth, Protocol};
@@ -91,6 +93,10 @@ pub fn credential(account: &Account, secrets: &Secrets) -> Result<Credential> {
 
 /// Connects to the account's server.
 pub fn connect(account: &Account, secrets: &Secrets) -> Result<Box<dyn Backend>> {
+    // Proton keeps its own session, refreshed as it goes.
+    if let Protocol::ProtonApi { .. } = account.protocol {
+        return proton::connect(account, secrets);
+    }
     let credential = credential(account, secrets)?;
     Ok(match &account.protocol {
         Protocol::Imap { .. } => {
@@ -104,6 +110,7 @@ pub fn connect(account: &Account, secrets: &Secrets) -> Result<Box<dyn Backend>>
             Box::new(jmap::Jmap::connect(account, session_url, credential)?)
         }
         Protocol::Gmail => Box::new(gmail::Gmail::connect(account, credential)?),
+        Protocol::ProtonApi { .. } => return proton::connect(account, secrets),
     })
 }
 

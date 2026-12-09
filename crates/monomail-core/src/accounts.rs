@@ -75,6 +75,13 @@ pub enum Protocol {
     },
     /// Gmail's own API, which keeps labels and threads as Gmail does.
     Gmail,
+    /// Proton Mail's own API, without Proton Mail Bridge. Experimental:
+    /// Bridge stays the recommended way to use Proton.
+    ProtonApi {
+        /// The API's root, when it isn't Proton's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -128,17 +135,20 @@ pub enum Preset {
     Yahoo,
     Fastmail,
     Proton,
+    /// Proton's API directly, without Bridge. Experimental.
+    ProtonApi,
     Other,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 7] = [
+    pub const ALL: [Preset; 8] = [
         Preset::Icloud,
         Preset::Gmail,
         Preset::Outlook,
         Preset::Yahoo,
         Preset::Fastmail,
         Preset::Proton,
+        Preset::ProtonApi,
         Preset::Other,
     ];
 
@@ -150,7 +160,17 @@ impl Preset {
             Preset::Yahoo => "Yahoo Mail",
             Preset::Fastmail => "Fastmail",
             Preset::Proton => "Proton Mail",
+            Preset::ProtonApi => "Proton Mail — built in (experimental)",
             Preset::Other => "Other",
+        }
+    }
+
+    /// What an account added with it is called at first.
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Proton | Preset::ProtonApi => "Proton",
+            Preset::Other => "Mail",
+            preset => preset.name().trim_end_matches(" Mail"),
         }
     }
 
@@ -163,6 +183,10 @@ impl Preset {
             Preset::Yahoo => "Use an app password from Yahoo's account security page.",
             Preset::Fastmail => "Use an app password with mail access; Fastmail speaks JMAP.",
             Preset::Proton => "Run Proton Mail Bridge and use the password it shows.",
+            Preset::ProtonApi => {
+                "Experimental: talks to Proton directly, without Bridge. Bridge is still \
+                 the recommended way. Use your Proton password."
+            }
             Preset::Other => "Your provider's IMAP and SMTP servers.",
         }
     }
@@ -227,6 +251,7 @@ impl Preset {
                 ),
                 Auth::Password,
             ),
+            Preset::ProtonApi => (Protocol::ProtonApi { api: None }, Auth::Password),
             Preset::Other => return None,
         })
     }
@@ -349,6 +374,19 @@ mod tests {
             panic!("iCloud speaks IMAP");
         };
         assert_eq!(login.as_deref(), Some("jo"));
+        // Bridge stays the default for Proton's domains.
+        assert_eq!(Preset::for_email("a@proton.me"), Preset::Proton);
+    }
+
+    #[test]
+    fn the_proton_api_protocol_reads_and_writes_plainly() {
+        let protocol = Preset::ProtonApi.settings("a@proton.me").unwrap().0;
+        let json = serde_json::to_string(&protocol).unwrap();
+        assert_eq!(json, r#"{"kind":"proton_api"}"#);
+        assert_eq!(serde_json::from_str::<Protocol>(&json).unwrap(), protocol);
+        // Accounts saved before it still read.
+        let old = r#"{"kind":"jmap","session_url":"https://x"}"#;
+        assert!(serde_json::from_str::<Protocol>(old).is_ok());
     }
 
     #[test]

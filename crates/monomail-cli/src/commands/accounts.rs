@@ -156,6 +156,7 @@ pub fn settings_for(args: &AddAccountArgs, email: &str) -> Result<(Protocol, Aut
         Some(PresetArg::Yahoo) => Preset::Yahoo,
         Some(PresetArg::Fastmail) => Preset::Fastmail,
         Some(PresetArg::Proton) => Preset::Proton,
+        Some(PresetArg::ProtonApi) => Preset::ProtonApi,
         Some(PresetArg::Other) => Preset::Other,
         None => Preset::for_email(email),
     };
@@ -169,7 +170,11 @@ pub fn settings_for(args: &AddAccountArgs, email: &str) -> Result<(Protocol, Aut
     if let (Protocol::Imap { login, .. }, Some(user)) = (&mut protocol, &args.login) {
         *login = Some(user.clone());
     }
-    Ok((protocol, auth, preset.name()))
+    let provider = match preset {
+        Preset::ProtonApi => preset.label(),
+        _ => preset.name(),
+    };
+    Ok((protocol, auth, provider))
 }
 
 fn add(ctx: &mut Ctx, args: AddAccountArgs) -> Result<()> {
@@ -215,6 +220,10 @@ fn add(ctx: &mut Ctx, args: AddAccountArgs) -> Result<()> {
         keep_days: None,
     };
     let mail = ctx.connect_now("Adding an account")?;
+    if matches!(account.protocol, Protocol::ProtonApi { .. }) {
+        let added = add_proton(ctx, &mail, account, &args)?;
+        return announce(ctx, &added);
+    }
     let secret = match auth {
         Auth::OAuth(provider) => {
             if !ctx.interactive {
@@ -261,8 +270,12 @@ fn add(ctx: &mut Ctx, args: AddAccountArgs) -> Result<()> {
             error
         }
     })?;
+    announce(ctx, &added)
+}
+
+fn announce(ctx: &Ctx, added: &Account) -> Result<()> {
     match ctx.mode {
-        Mode::Json => json_line(&AccountOut::of(&added)),
+        Mode::Json => json_line(&AccountOut::of(added)),
         Mode::Plain => println!("{}", field(&added.id.0)),
         Mode::Human => {
             println!(
@@ -275,6 +288,83 @@ fn add(ctx: &mut Ctx, args: AddAccountArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Signs in to Proton's API directly, asking for whatever else Proton wants
+/// (a 2FA code, the mailbox password, a human check) when there's a terminal.
+fn add_proton(
+    ctx: &Ctx,
+    mail: &monomail_core::service::Mail,
+    account: Account,
+    args: &AddAccountArgs,
+) -> Result<Account> {
+    use monomail_core::backend::proton::{SignIn, Wanted};
+    let email = account.email.clone();
+    let mut form = SignIn {
+        totp: args.totp.clone(),
+        verified: args.verified.clone(),
+        ..SignIn::default()
+    };
+    if args.password_stdin {
+        // The first line is the password; a second, the mailbox password.
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text)?;
+        let mut lines = text.lines().map(|l| l.trim_end_matches('\r'));
+        form.password = lines.next().unwrap_or_default().to_string();
+        form.mailbox_password = lines.next().filter(|l| !l.is_empty()).map(str::to_string);
+        if form.password.is_empty() {
+            return Err(CliError::usage("stdin had no password."));
+        }
+    } else {
+        form.password = password(ctx, args, &email)?;
+    }
+    loop {
+        let mut spinner = Spinner::new(ctx.progress);
+        spinner.tick(&format!("Signing in to Proton as {email}…"));
+        let added = mail.add_proton_account(account.clone(), &form);
+        spinner.clear();
+        let error = match added {
+            Ok(added) => return Ok(added),
+            Err(error) => error,
+        };
+        let wanted = Wanted::of(&error);
+        if !ctx.interactive {
+            let hint = match wanted {
+                Some(Wanted::Code) => "Give the code from your authenticator app with --totp.",
+                Some(Wanted::MailboxPassword) => {
+                    "Pipe the mailbox password in as a second line with --password-stdin."
+                }
+                Some(Wanted::HumanCheck(_)) => {
+                    "Open the link, finish the check, then run it again with --verified LINK."
+                }
+                None => Preset::ProtonApi.hint(),
+            };
+            return Err(CliError::from(error).hint(hint));
+        }
+        match wanted {
+            Some(Wanted::Code) => {
+                form.totp = Some(
+                    term::ask("Code from your authenticator app")
+                        .ok_or_else(|| CliError::new(Kind::Declined, "No code was given."))?,
+                );
+            }
+            Some(Wanted::MailboxPassword) => {
+                form.mailbox_password = Some(
+                    term::ask_secret(&format!("Mailbox password for {email}")).ok_or_else(
+                        || CliError::new(Kind::Declined, "No mailbox password was given."),
+                    )?,
+                );
+            }
+            Some(Wanted::HumanCheck(link)) => {
+                eprintln!("Proton wants to check you're human. Do it in your browser:\n  {link}");
+                open_browser(&link);
+                eprint!("Press enter once you're done: ");
+                std::io::stdin().read_line(&mut String::new())?;
+                form.verified = Some(link);
+            }
+            None => return Err(CliError::from(error).hint(Preset::ProtonApi.hint())),
+        }
+    }
 }
 
 fn password(ctx: &Ctx, args: &AddAccountArgs, email: &str) -> Result<String> {
@@ -296,6 +386,7 @@ fn password(ctx: &Ctx, args: &AddAccountArgs, email: &str) -> Result<String> {
     let hint = Preset::for_email(email).hint();
     let preset_hint = match args.preset {
         Some(PresetArg::Proton) => Preset::Proton.hint(),
+        Some(PresetArg::ProtonApi) => Preset::ProtonApi.hint(),
         _ => hint,
     };
     eprintln!("{}", ctx.style.dim(preset_hint));
@@ -359,7 +450,21 @@ mod tests {
             login: None,
             jmap: None,
             password_stdin: false,
+            totp: None,
+            verified: None,
         }
+    }
+
+    #[test]
+    fn proton_api_is_asked_for_by_name() {
+        let mut a = args("jo@proton.me");
+        a.preset = Some(PresetArg::ProtonApi);
+        let (protocol, auth, label) = settings_for(&a, "jo@proton.me").unwrap();
+        assert_eq!(protocol, Protocol::ProtonApi { api: None });
+        assert_eq!((auth, label), (Auth::Password, "Proton"));
+        // Without the preset, Proton addresses still go through the Bridge.
+        let (protocol, _, _) = settings_for(&args("jo@proton.me"), "jo@proton.me").unwrap();
+        assert!(matches!(protocol, Protocol::Imap { .. }));
     }
 
     #[test]

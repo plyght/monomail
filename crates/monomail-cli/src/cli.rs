@@ -357,6 +357,8 @@ pub enum PresetArg {
     Fastmail,
     /// Proton Mail Bridge on this computer: IMAP 127.0.0.1:1143, SMTP 127.0.0.1:1025
     Proton,
+    /// Experimental: Proton's API directly, without Bridge (Bridge stays recommended)
+    ProtonApi,
     /// Your own IMAP and SMTP servers (--imap and --smtp)
     Other,
 }
@@ -377,6 +379,7 @@ or reads it from stdin with --password-stdin.
 Examples:
   mm accounts add jo@icloud.com
   mm accounts add jo@proton.me --preset proton
+  mm accounts add jo@proton.me --preset proton-api --totp 123456
   mm accounts add jo@example.com --imap mail.example.com --smtp mail.example.com:587
   pass show mail | mm accounts add jo@fastmail.com --password-stdin")]
 pub struct AddAccountArgs {
@@ -409,9 +412,17 @@ pub struct AddAccountArgs {
     /// A JMAP session URL, for a JMAP server other than Fastmail
     #[arg(long, value_name = "URL", conflicts_with_all = ["imap", "smtp"])]
     pub jmap: Option<String>,
-    /// Read the password from stdin
+    /// Read the password from stdin. With --preset proton-api, a second line
+    /// is the mailbox password, for an account with two passwords.
     #[arg(long)]
     pub password_stdin: bool,
+    /// With --preset proton-api: the code from your authenticator app
+    #[arg(long, value_name = "CODE")]
+    pub totp: Option<String>,
+    /// With --preset proton-api: the human check's link, once you've done it
+    /// in a browser
+    #[arg(long, value_name = "URL")]
+    pub verified: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
