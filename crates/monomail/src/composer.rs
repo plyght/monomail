@@ -27,6 +27,9 @@ pub enum ComposerEvent {
     },
     Closed,
     Problem(String),
+    /// Asked to go on in a window of its own, with the draft as it stands,
+    /// saved.
+    PopOut(Box<Draft>),
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -49,6 +52,8 @@ pub struct Composer {
     /// Asked once whether the attachment it mentions was forgotten.
     warned_attachment: bool,
     expanded: bool,
+    /// In a window of its own, which it fills.
+    pub popped: bool,
     saving: Option<Task<()>>,
 }
 
@@ -135,6 +140,7 @@ impl Composer {
             choosing_time: false,
             warned_attachment: false,
             expanded: false,
+            popped: false,
             saving: None,
         }
     }
@@ -251,6 +257,14 @@ impl Composer {
             }),
             Err(e) => cx.emit(ComposerEvent::Problem(e.message)),
         }
+    }
+
+    /// Saves the draft and asks to go on in a window of its own.
+    fn pop_out(&mut self, cx: &mut Context<Self>) {
+        self.gather(cx);
+        self.saving = None;
+        self.save();
+        cx.emit(ComposerEvent::PopOut(Box::new(self.draft.clone())));
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -379,7 +393,9 @@ fn line(label: &'static str, field: Entity<TextField>) -> gpui::Div {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let (width, height) = if self.expanded {
+        let (width, height) = if self.popped {
+            (f32::from(viewport.width), f32::from(viewport.height))
+        } else if self.expanded {
             (
                 f32::from(viewport.width) - 120.,
                 f32::from(viewport.height) - 80.,
@@ -400,31 +416,43 @@ impl Render for Composer {
         let attachments = self.draft.attachments.clone();
         let suggestions = self.suggestions.clone();
         let now = monomail_core::now();
-        let card = theme::floating(theme::Elevation::Sheet)
-            .w(px(width))
-            .h(px(height))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                div()
-                    .relative()
-                    .h(px(40.))
-                    .flex_shrink_0()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(content(0.08))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(theme::TEXT_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title()),
+        let popped = self.popped;
+        let card = if popped {
+            div().bg(theme::pane_fill())
+        } else {
+            theme::floating(theme::Elevation::Sheet)
+        }
+        .w(px(width))
+        .h(px(height))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            // In its own window the header is the title bar.
+            if popped { theme::drag_area() } else { div() }
+                .relative()
+                .h(px(if popped { theme::TITLE_BAR_HEIGHT } else { 40. }))
+                .flex_shrink_0()
+                .px_4()
+                .flex()
+                .items_center()
+                .gap_2()
+                .border_b_1()
+                .border_color(content(0.08))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(theme::TEXT_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.title()),
+                )
+                .when(popped, |d| d.pl(px(78.)))
+                .when(!popped, |d| {
+                    d.child(
+                        theme::icon_button("pop-out", "Open in New Window", "external-link", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.pop_out(cx))),
                     )
                     .child(
                         theme::icon_button(
@@ -438,82 +466,86 @@ impl Render for Composer {
                             cx.notify();
                         })),
                     )
-                    .child(
-                        theme::icon_button("close-composer", "Close", "cancel-01", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                    ),
-            )
-            .child(
+                })
+                .child(
+                    theme::icon_button("close-composer", "Close", "cancel-01", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .px_4()
+                .flex()
+                .flex_col()
+                .when(several_identities, |d| {
+                    d.child(
+                        div()
+                            .id("from")
+                            .h(px(34.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(content(0.08))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.next_from(cx)))
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .text_size(px(theme::TEXT_SMALL))
+                                    .text_color(content(0.5))
+                                    .child("From"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(theme::TEXT_BODY))
+                                    .child(from),
+                            )
+                            .child(theme::icon("chevron-down-hi", 12.)),
+                    )
+                })
+                .child(line("To", self.to.clone()).when(!self.show_cc, |d| {
+                    d.child(
+                        theme::text_button("show-cc", "Cc Bcc", ButtonLook::Ghost).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.show_cc = true;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                }))
+                .when(self.show_cc, |d| {
+                    d.child(line("Cc", self.cc.clone()))
+                        .child(line("Bcc", self.bcc.clone()))
+                })
+                .child(line("Subject", self.subject.clone())),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .px_4()
+                .py_2()
+                .child(self.body.clone()),
+        )
+        .when(!attachments.is_empty(), |d| {
+            d.child(
                 div()
                     .relative()
                     .px_4()
+                    .pb_2()
                     .flex()
-                    .flex_col()
-                    .when(several_identities, |d| {
-                        d.child(
-                            div()
-                                .id("from")
-                                .h(px(34.))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .border_b_1()
-                                .border_color(content(0.08))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.next_from(cx)))
-                                .child(
-                                    div()
-                                        .w(px(56.))
-                                        .text_size(px(theme::TEXT_SMALL))
-                                        .text_color(content(0.5))
-                                        .child("From"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .truncate()
-                                        .text_size(px(theme::TEXT_BODY))
-                                        .child(from),
-                                )
-                                .child(theme::icon("chevron-down-hi", 12.)),
-                        )
-                    })
-                    .child(line("To", self.to.clone()).when(!self.show_cc, |d| {
-                        d.child(
-                            theme::text_button("show-cc", "Cc Bcc", ButtonLook::Ghost).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.show_cc = true;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    }))
-                    .when(self.show_cc, |d| {
-                        d.child(line("Cc", self.cc.clone()))
-                            .child(line("Bcc", self.bcc.clone()))
-                    })
-                    .child(line("Subject", self.subject.clone())),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .px_4()
-                    .py_2()
-                    .child(self.body.clone()),
-            )
-            .when(!attachments.is_empty(), |d| {
-                d.child(
-                    div()
-                        .relative()
-                        .px_4()
-                        .pb_2()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(attachments.into_iter().enumerate().map(
-                            |(index, attachment)| {
+                    .flex_wrap()
+                    .gap_2()
+                    .children(
+                        attachments
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, attachment)| {
                                 div()
                                     .h(px(26.))
                                     .pl_2()
@@ -548,46 +580,46 @@ impl Render for Composer {
                                             }),
                                         ),
                                     )
-                            },
-                        )),
-                )
-            })
-            .child(
-                div()
-                    .relative()
-                    .h(px(52.))
-                    .flex_shrink_0()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(content(0.08))
-                    .child(
-                        theme::text_button("send", "Send", ButtonLook::Primary)
-                            .on_click(cx.listener(|this, _, _, cx| this.send(When::Now, cx))),
-                    )
-                    .child(theme::tip(
-                        theme::icon_button("send-later", "Send Later", "clock", true).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.choosing_time = !this.choosing_time;
-                                cx.notify();
                             }),
-                        ),
-                        "Send Later",
-                    ))
-                    .child(theme::tip(
-                        theme::icon_button("attach", "Attach Files", "paperclip", true)
-                            .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx))),
-                        "Attach Files",
-                    ))
-                    .child(div().flex_1())
-                    .child(theme::tip(
-                        theme::icon_button("discard", "Discard Draft", "trash", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
-                        "Discard Draft",
-                    )),
-            );
+                    ),
+            )
+        })
+        .child(
+            div()
+                .relative()
+                .h(px(52.))
+                .flex_shrink_0()
+                .px_4()
+                .flex()
+                .items_center()
+                .gap_2()
+                .border_t_1()
+                .border_color(content(0.08))
+                .child(
+                    theme::text_button("send", "Send", ButtonLook::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| this.send(When::Now, cx))),
+                )
+                .child(theme::tip(
+                    theme::icon_button("send-later", "Send Later", "clock", true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.choosing_time = !this.choosing_time;
+                            cx.notify();
+                        }),
+                    ),
+                    "Send Later",
+                ))
+                .child(theme::tip(
+                    theme::icon_button("attach", "Attach Files", "paperclip", true)
+                        .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx))),
+                    "Attach Files",
+                ))
+                .child(div().flex_1())
+                .child(theme::tip(
+                    theme::icon_button("discard", "Discard Draft", "trash", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                    "Discard Draft",
+                )),
+        );
         let picker = self.choosing_time.then(|| {
             let choices = [
                 ("Tomorrow morning", format::tomorrow_morning(now)),
@@ -668,12 +700,15 @@ impl Render for Composer {
             .id("composer")
             .key_context("Composer")
             .track_focus(&self.focus)
-            .absolute()
-            .bottom(px(16.))
-            .right(px(16.))
-            .when(self.expanded, |d| {
-                d.top(px(40.)).left(px(60.)).right(px(60.))
+            .when(!popped, |d| {
+                d.absolute()
+                    .bottom(px(16.))
+                    .right(px(16.))
+                    .when(self.expanded, |d| {
+                        d.top(px(40.)).left(px(60.)).right(px(60.))
+                    })
             })
+            .when(popped, |d| d.size_full())
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(When::Now, cx)))
             .on_action(cx.listener(|this, _: &SendLater, _, cx| {
                 this.choosing_time = true;
@@ -693,7 +728,13 @@ impl Render for Composer {
                 this.show_cc = true;
                 cx.notify();
             }))
-            .child(crate::motion::rise_in(card, "composer-in"))
+            .map(|d| {
+                if popped {
+                    d.child(card)
+                } else {
+                    d.child(crate::motion::rise_in(card, "composer-in"))
+                }
+            })
             .children(picker)
             .children(suggestions_view)
     }

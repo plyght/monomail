@@ -8,7 +8,7 @@ use gpui::{Bounds, Pixels, Window};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSImage, NSWorkspace};
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSRect, NSString};
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
@@ -79,13 +79,36 @@ define_class!(
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
-        fn finished(&self, _: &WKWebView, _: Option<&WKNavigation>) {
+        fn finished(&self, web: &WKWebView, _: Option<&WKNavigation>) {
             if std::env::var_os("MONOMAIL_DEBUG_WEB").is_some() {
                 eprintln!("monomail: a message finished loading");
+            }
+            if let Some(dir) = std::env::var_os("MONOMAIL_WEB_SNAPSHOTS") {
+                snapshot(web, std::path::PathBuf::from(dir));
             }
         }
     }
 );
+
+/// Saves what WebKit itself drew, as TIFF, for telling a page that never
+/// paints from a screen capture that can't see it. Only for checking the
+/// app, when `MONOMAIL_WEB_SNAPSHOTS` names a folder.
+fn snapshot(web: &WKWebView, dir: std::path::PathBuf) {
+    static TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let done = block2::RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+        // SAFETY: WebKit passes a valid image or null.
+        let Some(image) = (unsafe { image.as_ref() }) else {
+            eprintln!("monomail: WebKit gave no snapshot");
+            return;
+        };
+        if let Some(data) = image.TIFFRepresentation() {
+            let _ = std::fs::write(dir.join(format!("web-{n}.tiff")), data.to_vec());
+        }
+    });
+    // SAFETY: on the main thread, with a block that outlives the call.
+    unsafe { web.takeSnapshotWithConfiguration_completionHandler(None, &done) };
+}
 
 pub struct Page {
     host: Host<WKWebView>,

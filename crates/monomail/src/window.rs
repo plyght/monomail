@@ -111,6 +111,9 @@ pub struct MailWindow {
     pub(crate) drafts_count: usize,
     pub(crate) outbox_count: usize,
     pub(crate) resizing: Option<Divider>,
+    /// A window of one conversation, popped out of the list: the reader
+    /// alone, closing when the conversation leaves.
+    pub(crate) solo: bool,
     /// Whether the reader is too narrow for full dates and addresses.
     pub(crate) narrow_reader: bool,
     /// Whether rows older than the last loaded one exist.
@@ -193,6 +196,7 @@ impl MailWindow {
             outbox_count: 0,
             resizing: None,
             narrow_reader: false,
+            solo: false,
             more: false,
             paging: None,
             seen: crate::cache::Lru::new(16),
@@ -243,6 +247,27 @@ impl MailWindow {
 
     /// Reads the accounts, mailboxes and list again, at once: for the first
     /// frame, and for snapshots.
+    /// Opens what the reader shows, or the row the keys are on, in a window
+    /// of its own.
+    pub(crate) fn pop_out(&mut self, cx: &mut Context<Self>) {
+        if self.solo {
+            return;
+        }
+        let id = self.open.as_ref().map(|o| o.message).or_else(|| {
+            let ids = self.row_ids();
+            self.cursor.and_then(|at| ids.get(at).copied())
+        });
+        if let Some(id) = id {
+            crate::open_message_window(id, cx);
+        }
+    }
+
+    /// Makes this the window of one conversation.
+    pub(crate) fn solo(&mut self, message: MessageId, cx: &mut Context<Self>) {
+        self.solo = true;
+        self.open_message(message, cx);
+    }
+
     /// Comes back to what a window showed when the app last ran.
     pub(crate) fn restore(&mut self, state: &crate::session::WindowState, cx: &mut Context<Self>) {
         let place = Place::from(&state.place);
@@ -401,6 +426,7 @@ impl MailWindow {
             .or(self.cursor.map(|c| c.min(ids.len().saturating_sub(1))))
             .filter(|_| !ids.is_empty());
         if self.selected.is_empty()
+            && !self.solo
             && let Some(open) = &self.open
             && !ids.contains(&open.message)
         {
@@ -630,6 +656,25 @@ impl MailWindow {
             }
         }
         let leaves = leaves_list(&action, &self.place);
+        if self.solo && action_leaves_conversation(&action) {
+            // Nothing left to show here; the toast shows in the list's window.
+            let mail = self.mail.clone();
+            let past = action.past();
+            let done = cx.background_spawn(async move { mail.act(&targets, &action) });
+            cx.spawn(async move |_, cx| {
+                let done = done.await;
+                cx.update(|cx| {
+                    let (text, undo, error) = match done {
+                        Ok(undo) => (past.to_string(), Some(undo), false),
+                        Err(e) => (e.message, None, true),
+                    };
+                    crate::toast_in_main_window(text, undo, None, error, cx);
+                });
+            })
+            .detach();
+            window.remove_window();
+            return;
+        }
         if leaves && let Rows::Mail(rows) = &mut self.rows {
             // Gone from the list at once; the next row takes the reader.
             let first = rows.iter().position(|r| targets.contains(&r.id));
@@ -826,6 +871,12 @@ impl MailWindow {
                     cx.notify();
                 }
                 ComposerEvent::Problem(text) => this.show_toast(text.clone(), None, None, true, cx),
+                ComposerEvent::PopOut(draft) => {
+                    this.composer = None;
+                    window.focus(&this.focus, cx);
+                    crate::open_composer_window((**draft).clone(), cx);
+                    cx.notify();
+                }
             },
         )
         .detach();
@@ -906,6 +957,19 @@ pub(crate) enum Respond {
 }
 
 /// Whether doing `action` here takes the rows out of the list.
+/// Whether the conversation goes somewhere else, wherever it's shown.
+fn action_leaves_conversation(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Archive
+            | Action::Trash
+            | Action::Delete
+            | Action::Junk { junk: true }
+            | Action::Move { .. }
+            | Action::Snooze { until: Some(_) }
+    )
+}
+
 fn leaves_list(action: &Action, place: &Place) -> bool {
     match action {
         Action::Archive => !matches!(
@@ -921,7 +985,7 @@ fn leaves_list(action: &Action, place: &Place) -> bool {
     }
 }
 
-fn short(subject: &str) -> String {
+pub(crate) fn short(subject: &str) -> String {
     let subject = if subject.trim().is_empty() {
         "No Subject"
     } else {
@@ -968,8 +1032,11 @@ fn load(mail: &Mail, place: &Place, request: &List) -> Loaded {
 
 impl Render for MailWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.session_state(window);
-        crate::session::update(window.window_handle().window_id().as_u64(), state, cx);
+        // A conversation popped out isn't kept: the list it came from is.
+        if !self.solo {
+            let state = self.session_state(window);
+            crate::session::update(window.window_handle().window_id().as_u64(), state, cx);
+        }
         let prefs = cx.global::<Preferences>().clone();
         let system_light = matches!(
             window.appearance(),
@@ -1076,6 +1143,7 @@ impl Render for MailWindow {
                         this.open = None;
                         cx.notify();
                     }))
+                    .on_action(cx.listener(|this, _: &OpenInNewWindow, _, cx| this.pop_out(cx)))
                     .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
                         if let Some(at) = this.cursor {
                             this.choose(at, false, false, window, cx);
@@ -1129,6 +1197,23 @@ impl Render for MailWindow {
                         this.go(Place::Unified(Role::Trash), window, cx)
                     }))
             });
+        if self.solo {
+            self.narrow_reader = f32::from(window.viewport_size().width) < 560.;
+            let root = root
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .bg(theme::pane_fill())
+                        .child(self.reader_view(window, cx)),
+                )
+                .children(self.toast_view(cx))
+                .children(self.composer.clone());
+            return traffic_lights::frame(root, window).into_any_element();
+        }
         let sidebar_width = if prefs.show_sidebar {
             prefs.sidebar_width
         } else {
@@ -1231,7 +1316,7 @@ impl Render for MailWindow {
                     }),
                 )
             });
-        traffic_lights::frame(root, window)
+        traffic_lights::frame(root, window).into_any_element()
     }
 }
 

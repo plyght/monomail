@@ -417,10 +417,13 @@ impl MailWindow {
         let button = |id: &'static str, label: &'static str, icon: &'static str| {
             theme::tip_below(theme::icon_button(id, label, icon, has), label)
         };
+        let solo = self.solo;
         crate::theme::drag_area()
             .h(px(theme::TITLE_BAR_HEIGHT))
             .flex_shrink_0()
             .px_2()
+            // Clear of the traffic lights, in a window of its own.
+            .when(solo, |d| d.pl(px(78.)))
             .flex()
             .items_center()
             .gap_1()
@@ -465,6 +468,12 @@ impl MailWindow {
                     },
                 )),
             )
+            .when(!solo, |d| {
+                d.child(
+                    button("pop-out", "Open in New Window", "external-link")
+                        .on_click(cx.listener(|this, _, _, cx| this.pop_out(cx))),
+                )
+            })
             .child(div().flex_1())
             .child(button("reply", "Reply", "reply").on_click(
                 cx.listener(|this, _, window, cx| this.respond(Respond::Reply, None, window, cx)),

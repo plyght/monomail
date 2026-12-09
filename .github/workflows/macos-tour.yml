@@ -42,9 +42,13 @@ jobs:
         env:
           MONOMAIL_SUPPORT_DIR: ${{ runner.temp }}/support
           MONOMAIL_DEBUG_WEB: "1"
+          MONOMAIL_WEB_SNAPSHOTS: ${{ runner.temp }}/tour/web
         run: |
-          mkdir -p "$MONOMAIL_SUPPORT_DIR"
+          mkdir -p "$MONOMAIL_SUPPORT_DIR" "$MONOMAIL_WEB_SNAPSHOTS"
           cargo run -p monomail --example tour -- "$RUNNER_TEMP/tour"
+          for f in "$MONOMAIL_WEB_SNAPSHOTS"/*.tiff; do
+            [ -e "$f" ] && sips -s format png "$f" --out "${f%.tiff}.png" >/dev/null && rm "$f"
+          done
           ls -R "$RUNNER_TEMP/tour"
       - name: Screenshots
         if: always()

@@ -25,7 +25,8 @@ mod mac {
     use super::made_up;
     use gpui::{Action, AnyWindowHandle, App, AppContext, AsyncApp, WindowHandle};
     use monomail::commands::{
-        Archive, CloseComposer, Compose, ExtendNext, OpenSettings, SelectNext, SelectPrevious,
+        Archive, CloseComposer, Compose, ExtendNext, OpenInNewWindow, OpenSettings, SelectNext,
+        SelectPrevious,
     };
     use monomail::preferences::{Preferences, Theme};
     use monomail::window::MailWindow;
@@ -127,6 +128,19 @@ mod mac {
         let _ = window.update(cx, |this, _, cx| this.search_for("Kyoto", cx));
         shot(cx, window, out, "search").await;
         let _ = window.update(cx, |this, _, cx| this.search_for("", cx));
+        // A conversation in a window of its own, beside the list.
+        act(cx, window, &SelectNext);
+        act(cx, window, &OpenInNewWindow);
+        let popped = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|w| w.downcast::<MailWindow>())
+                .find(|w| *w != window)
+        });
+        if let Some(popped) = popped {
+            shot(cx, popped, out, "pop-out").await;
+            let _ = popped.update(cx, |_, window, _| window.remove_window());
+        }
     }
 
     fn act(cx: &mut AsyncApp, window: WindowHandle<MailWindow>, action: &dyn Action) {

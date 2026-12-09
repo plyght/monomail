@@ -219,6 +219,15 @@ impl MailWindow {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let modifiers = event.modifiers();
                 window.focus(&this.focus, cx);
+                // A second click opens the conversation in a window of its
+                // own, to read beside the list.
+                if event.click_count() == 2
+                    && let Rows::Mail(rows) = &this.rows
+                    && let Some(row) = rows.get(index)
+                {
+                    crate::open_message_window(row.id, cx);
+                    return;
+                }
                 this.choose(
                     index,
                     keys::primary(&modifiers),
