@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     send_at INTEGER NOT NULL,
     state TEXT NOT NULL DEFAULT 'waiting',
     error TEXT,
-    reply_to_message INTEGER
+    reply_to_message INTEGER,
+    draft INTEGER
 );
 CREATE TABLE IF NOT EXISTS drafts (
     id INTEGER PRIMARY KEY,
@@ -211,6 +212,9 @@ pub struct Outgoing {
     pub state: OutState,
     pub error: Option<String>,
     pub reply_to_message: Option<MessageId>,
+    /// The draft it was written as, kept until it's sent so Undo Send can
+    /// reopen it.
+    pub draft: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -726,6 +730,15 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Messages placed in a mailbox here that the server hasn't confirmed:
+    /// an IMAP move whose new UID isn't known yet.
+    pub fn unconfirmed(&self, mailbox: MailboxId) -> Result<Vec<MessageId>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT message FROM memberships WHERE mailbox = ?1 AND uid IS NULL")?;
+        Ok(stmt.query_map([mailbox], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn add_to(&self, id: MessageId, mailbox: MailboxId, uid: Option<u32>) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO memberships (message, mailbox, uid) VALUES (?1, ?2, ?3)",
@@ -1130,8 +1143,8 @@ impl Store {
 
     pub fn queue_send(&self, out: &Outgoing) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO outbox (account, raw, envelope, subject, send_at, state, reply_to_message)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'waiting', ?6)",
+            "INSERT INTO outbox (account, raw, envelope, subject, send_at, state, reply_to_message, draft)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'waiting', ?6, ?7)",
             params![
                 out.account.0,
                 out.raw,
@@ -1139,6 +1152,7 @@ impl Store {
                 out.subject,
                 out.send_at,
                 out.reply_to_message,
+                out.draft,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1146,7 +1160,7 @@ impl Store {
 
     pub fn outbox(&self) -> Result<Vec<Outgoing>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account, raw, envelope, subject, send_at, state, error, reply_to_message
+            "SELECT id, account, raw, envelope, subject, send_at, state, error, reply_to_message, draft
              FROM outbox ORDER BY send_at",
         )?;
         Ok(stmt
@@ -1168,6 +1182,7 @@ impl Store {
                     },
                     error: r.get(7)?,
                     reply_to_message: r.get(8)?,
+                    draft: r.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -1471,6 +1486,7 @@ pub(crate) mod tests {
             state: OutState::Waiting,
             error: None,
             reply_to_message: None,
+            draft: None,
         };
         let first = store.queue_send(&out).unwrap();
         let second = store.queue_send(&out).unwrap();

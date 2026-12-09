@@ -3,23 +3,23 @@
 //! server. The window and the MCP tools both call [`service::Mail`].
 
 pub mod accounts;
-// pub mod actions;
+pub mod actions;
 pub mod backend;
 pub mod calendar;
-// pub mod compose;
+pub mod compose;
 pub mod html;
 // pub mod mcp;
 pub mod mime;
 pub mod model;
 pub mod oauth;
 // pub mod pgp;
-// pub mod rules;
+pub mod rules;
 pub mod search;
 pub mod secrets;
 // pub mod service;
 pub mod store;
-// pub mod sync;
-// pub mod unsubscribe;
+pub mod sync;
+pub mod unsubscribe;
 
 use std::path::{Path, PathBuf};
 
