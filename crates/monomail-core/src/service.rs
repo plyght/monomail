@@ -181,6 +181,21 @@ impl Mail {
             .ok_or_else(|| Error::not_found(format!("There's no account {id}.")))
     }
 
+    /// Keeps a separate password for sending, for an outgoing server that
+    /// has its own, as Proton Mail Bridge's can. Sending uses it from the
+    /// next connection on.
+    pub fn set_smtp_password(&self, id: &AccountId, password: &str) -> Result<()> {
+        self.secrets
+            .set(id, secrets::Kind::SmtpPassword, password)
+            .map_err(|e| {
+                Error::new(ErrorCode::Store, format!("Couldn't save the password: {e}"))
+            })?;
+        if let Some(engine) = &self.engine {
+            engine.refresh();
+        }
+        Ok(())
+    }
+
     /// Checks the credentials by connecting, then saves the account. A
     /// password or refresh token goes to the keychain, never to disk in
     /// the clear.

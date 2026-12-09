@@ -45,6 +45,11 @@ struct Adding {
     password: Entity<TextField>,
     imap: Entity<TextField>,
     smtp: Entity<TextField>,
+    /// Proton Mail Bridge's servers, filled in as Bridge sets them up.
+    bridge_imap: Entity<TextField>,
+    bridge_smtp: Entity<TextField>,
+    /// Bridge's SMTP password, where it shows one apart from IMAP's.
+    bridge_smtp_password: Entity<TextField>,
     busy: bool,
     error: Option<String>,
 }
@@ -69,6 +74,23 @@ impl Focusable for Settings {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Where Proton Mail Bridge listens unless its settings were changed.
+const BRIDGE_IMAP: &str = "127.0.0.1:1143";
+const BRIDGE_SMTP: &str = "127.0.0.1:1025";
+
+/// A field with `text` already in it.
+fn filled(
+    label: &'static str,
+    text: &'static str,
+    cx: &mut Context<Settings>,
+) -> Entity<TextField> {
+    cx.new(|cx| {
+        let mut field = TextField::new(label, text, cx).with_font_size(theme::TEXT_BODY);
+        field.set_text(text, text.len()..text.len(), cx);
+        field
+    })
 }
 
 fn field(
@@ -141,6 +163,13 @@ impl Settings {
             password,
             imap: field("IMAP server", "imap.example.com:993", cx),
             smtp: field("SMTP server", "smtp.example.com:587", cx),
+            bridge_imap: filled("IMAP server", BRIDGE_IMAP, cx),
+            bridge_smtp: filled("SMTP server", BRIDGE_SMTP, cx),
+            bridge_smtp_password: cx.new(|cx| {
+                TextField::new("SMTP password", "Only if Bridge shows a different one", cx)
+                    .with_font_size(theme::TEXT_BODY)
+                    .masked()
+            }),
             busy: false,
             error: None,
         });
@@ -163,6 +192,21 @@ impl Settings {
         let password = adding.password.read(cx).text().to_string();
         let (protocol, auth) = match adding.preset {
             Preset::Gmail if adding.app_password => (accounts::gmail_imap(), Auth::Password),
+            // One Bridge login serves both of its servers.
+            Preset::Proton => {
+                let imap = server(adding.bridge_imap.read(cx).text(), 1143)
+                    .ok_or("Type Bridge's IMAP server, as Bridge shows it.")?;
+                let smtp = server(adding.bridge_smtp.read(cx).text(), 1025)
+                    .ok_or("Type Bridge's SMTP server, as Bridge shows it.")?;
+                (
+                    Protocol::Imap {
+                        imap,
+                        smtp,
+                        login: None,
+                    },
+                    Auth::Password,
+                )
+            }
             Preset::Other => {
                 let imap = server(adding.imap.read(cx).text(), 993)
                     .ok_or("Type the IMAP server, such as imap.example.com.")?;
@@ -227,6 +271,11 @@ impl Settings {
         }
         cx.notify();
         let mail = self.mail.clone();
+        let smtp_password = self
+            .adding
+            .as_ref()
+            .filter(|a| a.preset == Preset::Proton)
+            .map(|a| a.bridge_smtp_password.read(cx).text().to_string());
         let provider = match account.auth {
             Auth::OAuth(provider) => Some(provider),
             Auth::Password => None,
@@ -249,7 +298,11 @@ impl Settings {
                         Some(pending) => pending.finish(Duration::from_secs(300))?.refresh,
                         None => password.unwrap_or_default(),
                     };
-                    mail.add_account(account, &secret)
+                    let added = mail.add_account(account, &secret)?;
+                    if let Some(smtp) = smtp_password.filter(|p| !p.is_empty()) {
+                        mail.set_smtp_password(&added.id, &smtp)?;
+                    }
+                    Ok::<_, monomail_core::Error>(added)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match added {
@@ -555,10 +608,42 @@ impl Settings {
                 ))
                 .when(!oauth, |d| {
                     d.child(labelled(
-                        "Password",
+                        if preset == Preset::Proton {
+                            "Bridge IMAP password"
+                        } else {
+                            "Password"
+                        },
                         adding.password.clone(),
                         focused(&adding.password, cx),
                     ))
+                })
+                .when(preset == Preset::Proton, |d| {
+                    d.child(labelled(
+                        "Incoming (IMAP) server",
+                        adding.bridge_imap.clone(),
+                        focused(&adding.bridge_imap, cx),
+                    ))
+                    .child(labelled(
+                        "Outgoing (SMTP) server",
+                        adding.bridge_smtp.clone(),
+                        focused(&adding.bridge_smtp, cx),
+                    ))
+                    .child(labelled(
+                        "Bridge SMTP password",
+                        adding.bridge_smtp_password.clone(),
+                        focused(&adding.bridge_smtp_password, cx),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_SMALL))
+                            .text_color(content(0.6))
+                            .child(
+                                "Open Bridge, choose your account, and copy the passwords from \
+                                 Mailbox details. Leave the SMTP password empty if it's the \
+                                 same as IMAP's. Change the servers only if Bridge shows \
+                                 different ports.",
+                            ),
+                    )
                 })
                 .when(preset == Preset::Other, |d| {
                     d.child(labelled(

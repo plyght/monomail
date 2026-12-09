@@ -2079,7 +2079,7 @@ pub(crate) mod tests {
                         &format!("m{i}@x"),
                         &format!("Subject {} budget", i / 3),
                         &format!("Person {} <p{}@example.org>", i % 500, i % 500),
-                        &format!("Mon, 1 Dec 2025 10:00:00 +0000"),
+                        "Mon, 1 Dec 2025 10:00:00 +0000",
                         parent.as_deref(),
                         &body,
                     );

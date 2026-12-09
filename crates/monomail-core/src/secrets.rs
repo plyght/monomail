@@ -16,6 +16,9 @@ const SERVICE: &str = if crate::DEV {
 pub enum Kind {
     Password,
     RefreshToken,
+    /// A second password for sending, where the outgoing server has its
+    /// own, as Proton Mail Bridge's can.
+    SmtpPassword,
 }
 
 impl Kind {
@@ -23,6 +26,7 @@ impl Kind {
         match self {
             Kind::Password => format!("{account}:password"),
             Kind::RefreshToken => format!("{account}:refresh"),
+            Kind::SmtpPassword => format!("{account}:smtp-password"),
         }
     }
 }
@@ -57,7 +61,7 @@ impl Secrets {
     }
 
     pub fn forget(&self, account: &AccountId) {
-        for kind in [Kind::Password, Kind::RefreshToken] {
+        for kind in [Kind::Password, Kind::RefreshToken, Kind::SmtpPassword] {
             let key = kind.key(account);
             match self {
                 Secrets::System => {

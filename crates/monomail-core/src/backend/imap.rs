@@ -26,6 +26,8 @@ pub struct Imap {
     smtp: Server,
     user: String,
     credential: Credential,
+    /// What sending signs in with, where it isn't `credential`.
+    pub(crate) smtp_credential: Option<Credential>,
     caps: Caps,
     /// The folder selected, and whether for writing.
     selected: Option<(String, bool)>,
@@ -120,6 +122,7 @@ impl Imap {
             smtp: smtp.clone(),
             user,
             credential,
+            smtp_credential: None,
             caps: Caps::default(),
             selected: None,
         };
@@ -656,7 +659,8 @@ impl Backend for Imap {
             self.smtp.host.as_str(),
             "smtp.gmail.com" | "smtp.office365.com"
         );
-        smtp::send(&self.smtp, &self.user, &self.credential, raw, envelope)?;
+        let credential = self.smtp_credential.as_ref().unwrap_or(&self.credential);
+        smtp::send(&self.smtp, &self.user, credential, raw, envelope)?;
         Ok(if files { Filed::ByServer } else { Filed::No })
     }
 

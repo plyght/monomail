@@ -92,7 +92,13 @@ pub fn credential(account: &Account, secrets: &Secrets) -> Result<Credential> {
 pub fn connect(account: &Account, secrets: &Secrets) -> Result<Box<dyn Backend>> {
     let credential = credential(account, secrets)?;
     Ok(match &account.protocol {
-        Protocol::Imap { .. } => Box::new(imap::Imap::connect(account, credential)?),
+        Protocol::Imap { .. } => {
+            let mut imap = imap::Imap::connect(account, credential)?;
+            imap.smtp_credential = secrets
+                .get(&account.id, secrets::Kind::SmtpPassword)
+                .map(Credential::Password);
+            Box::new(imap)
+        }
         Protocol::Jmap { session_url } => {
             Box::new(jmap::Jmap::connect(account, session_url, credential)?)
         }
