@@ -12,6 +12,9 @@ read, triage and send mail through the same code the window uses.
   your own server), JMAP (Fastmail, Stalwart), and Gmail through its own API,
   so labels and threads work as Gmail does. Sign-in uses passwords or app
   passwords, kept in the system keychain, or OAuth 2 with PKCE in the browser.
+  Proton Mail works through Proton Mail Bridge, or, experimentally, by
+  talking to Proton's API directly ("Proton Mail — built in", or
+  `mm accounts add --preset proton-api`). Bridge is still the recommended way.
 - **A unified inbox.** Inbox, Starred, Snoozed, Drafts, Sent, Archive, Junk
   and Trash across every account, and then each account's own folders or
   labels, nested.
@@ -65,6 +68,7 @@ starts at once: it has no GPUI in it.
 cargo install --path crates/monomail-cli    # or: cargo run -p monomail-cli -- ls
 
 mm accounts add jo@icloud.com               # presets include Proton Mail Bridge
+mm accounts add jo@proton.me --preset proton-api   # experimental, no Bridge
 mm sync                                     # fetch new mail, send what's queued
 mm ls --unread                              # the inbox, unread conversations
 mm search from:ann has:attachment

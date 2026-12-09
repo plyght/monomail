@@ -29,9 +29,14 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # config.lua: a vendored Lua 5.4, so no system Lua is needed.
 mlua = { version = "0.12", default-features = false, features = ["lua54", "vendored", "serialize"] }
 serde_path_to_error = "0.1"
+# The experimental built-in Proton Mail backend: Proton's own MIT crates for
+# SRP sign-in and account keys, on their pure-Rust OpenPGP backend (no Go).
+proton-crypto-account = { version = "0.20.1", default-features = false, features = ["rustpgp"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 
 [dev-dependencies]
 tempfile = "3"
+# Plays Proton's side of SRP in the Proton backend's tests.
+proton-srp = "0.8.4"

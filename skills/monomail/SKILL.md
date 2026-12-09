@@ -40,6 +40,12 @@ Monomail app. Changes happen locally at once and reach the server before
   whole conversation.
 - Never prompts when stdin isn't a terminal; add `--no-input` to be sure.
 - `--account <id|address|label|alias>` picks an account; see `mm accounts --json`.
+- Adding accounts is the user's job, since it takes their password. For
+  Proton, `--preset proton` uses Proton Mail Bridge (recommended);
+  `--preset proton-api` is an experimental built-in client (its
+  `protocol` reads `Proton (experimental)`) that takes `--password-stdin` (a second line is the mailbox
+  password), `--totp CODE`, and `--verified LINK` after a human check the
+  user does in their browser. Never do that check for them.
 - Reading (`ls`, `search`, `show`) uses what's on this computer and is
   instant; run `mm sync --json` first for the newest mail. `--offline` never
   connects: changes then wait in the queue.

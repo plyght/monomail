@@ -57,8 +57,56 @@ struct Adding {
     bridge_smtp: Entity<TextField>,
     /// Bridge's SMTP password, where it shows one apart from IMAP's.
     bridge_smtp_password: Entity<TextField>,
+    /// The extra sign-in steps of Proton's built-in (experimental) backend.
+    proton: ProtonSignIn,
     busy: bool,
     error: Option<String>,
+}
+
+/// What Proton's built-in backend may ask for beyond the password.
+struct ProtonSignIn {
+    /// The second password, for accounts in two-password mode.
+    mailbox_password: Entity<TextField>,
+    /// A code from an authenticator app.
+    totp: Entity<TextField>,
+    /// The human check Proton asked for, to open and then retry with.
+    check: Option<String>,
+}
+
+impl ProtonSignIn {
+    fn new(cx: &mut Context<Settings>) -> Self {
+        let masked = |label, placeholder, cx: &mut Context<Settings>| {
+            cx.new(|cx| {
+                TextField::new(label, placeholder, cx)
+                    .with_font_size(theme::TEXT_BODY)
+                    .masked()
+            })
+        };
+        ProtonSignIn {
+            mailbox_password: masked(
+                "Mailbox password",
+                "Only if your account has two passwords",
+                cx,
+            ),
+            totp: masked("2FA code", "Only if you use two-factor sign-in", cx),
+            check: None,
+        }
+    }
+
+    fn form(&self, password: String, cx: &App) -> monomail_core::backend::proton::SignIn {
+        let text = |f: &Entity<TextField>| {
+            let text = f.read(cx).text().trim().to_string();
+            (!text.is_empty()).then_some(text)
+        };
+        monomail_core::backend::proton::SignIn {
+            password,
+            // Passwords are taken as typed, spaces and all.
+            mailbox_password: Some(self.mailbox_password.read(cx).text().to_string())
+                .filter(|p| !p.is_empty()),
+            totp: text(&self.totp),
+            verified: self.check.clone(),
+        }
+    }
 }
 
 pub struct Settings {
@@ -190,6 +238,7 @@ impl Settings {
                     .with_font_size(theme::TEXT_BODY)
                     .masked()
             }),
+            proton: ProtonSignIn::new(cx),
             busy: false,
             error: None,
         });
@@ -252,6 +301,7 @@ impl Settings {
         };
         let label = match adding.preset {
             Preset::Other => email.clone(),
+            Preset::ProtonApi => Preset::ProtonApi.label().to_string(),
             preset => preset.name().replace(" Mail", ""),
         };
         Ok((
@@ -296,6 +346,11 @@ impl Settings {
             .as_ref()
             .filter(|a| a.preset == Preset::Proton)
             .map(|a| a.bridge_smtp_password.read(cx).text().to_string());
+        let proton = self
+            .adding
+            .as_ref()
+            .filter(|a| a.preset == Preset::ProtonApi)
+            .map(|a| a.proton.form(password.clone().unwrap_or_default(), cx));
         let provider = match account.auth {
             Auth::OAuth(provider) => Some(provider),
             Auth::Password => None,
@@ -314,6 +369,9 @@ impl Settings {
         cx.spawn(async move |this, cx| {
             let added = cx
                 .background_spawn(async move {
+                    if let Some(form) = proton {
+                        return mail.add_proton_account(account, &form);
+                    }
                     let secret = match pending {
                         Some(pending) => pending.finish(Duration::from_secs(300))?.refresh,
                         None => password.unwrap_or_default(),
@@ -332,7 +390,15 @@ impl Settings {
                     cx.emit(SettingsEvent::Changed);
                     cx.notify();
                 }
-                Err(e) => this.failed(e.message, cx),
+                Err(e) => {
+                    use monomail_core::backend::proton::Wanted;
+                    if let (Some(Wanted::HumanCheck(link)), Some(adding)) =
+                        (Wanted::of(&e), this.adding.as_mut())
+                    {
+                        adding.proton.check = Some(link);
+                    }
+                    this.failed(e.message, cx)
+                }
             });
         })
         .detach();
@@ -630,6 +696,8 @@ impl Settings {
                     d.child(labelled(
                         if preset == Preset::Proton {
                             "Bridge IMAP password"
+                        } else if preset == Preset::ProtonApi {
+                            "Proton password"
                         } else {
                             "Password"
                         },
@@ -664,6 +732,36 @@ impl Settings {
                                  different ports.",
                             ),
                     )
+                })
+                .when(preset == Preset::ProtonApi, |d| {
+                    d.child(labelled(
+                        "Mailbox password",
+                        adding.proton.mailbox_password.clone(),
+                        focused(&adding.proton.mailbox_password, cx),
+                    ))
+                    .child(labelled(
+                        "2FA code",
+                        adding.proton.totp.clone(),
+                        focused(&adding.proton.totp, cx),
+                    ))
+                    .children(adding.proton.check.clone().map(|link| {
+                        theme::text_button(
+                            "proton-check",
+                            "Open Proton's Human Check",
+                            ButtonLook::Secondary,
+                        )
+                        .on_click(move |_, _, cx| cx.open_url(&link))
+                    }))
+                    .when(adding.proton.check.is_some(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(theme::TEXT_SMALL))
+                                .text_color(content(0.6))
+                                .child(
+                                    "Finish the check in your browser, then add the account again.",
+                                ),
+                        )
+                    })
                 })
                 .when(preset == Preset::Other, |d| {
                     d.child(labelled(

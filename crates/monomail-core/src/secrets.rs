@@ -19,14 +19,35 @@ pub enum Kind {
     /// A second password for sending, where the outgoing server has its
     /// own, as Proton Mail Bridge's can.
     SmtpPassword,
+    /// Proton's second password, which unlocks the mail keys, for an
+    /// account in two-password mode.
+    MailboxPassword,
+    /// The passphrase Proton's mail keys unlock with, derived from the
+    /// mailbox password at sign-in, when the API still hands out the salts.
+    KeyPassphrase,
+    /// The id of a Proton API session; its refresh token is `RefreshToken`.
+    SessionUid,
 }
 
 impl Kind {
+    /// Every kind, for forgetting an account.
+    pub const ALL: [Kind; 6] = [
+        Kind::Password,
+        Kind::RefreshToken,
+        Kind::SmtpPassword,
+        Kind::MailboxPassword,
+        Kind::KeyPassphrase,
+        Kind::SessionUid,
+    ];
+
     fn key(self, account: &AccountId) -> String {
         match self {
             Kind::Password => format!("{account}:password"),
             Kind::RefreshToken => format!("{account}:refresh"),
             Kind::SmtpPassword => format!("{account}:smtp-password"),
+            Kind::MailboxPassword => format!("{account}:mailbox-password"),
+            Kind::KeyPassphrase => format!("{account}:key-passphrase"),
+            Kind::SessionUid => format!("{account}:session-uid"),
         }
     }
 }
@@ -61,18 +82,22 @@ impl Secrets {
     }
 
     pub fn forget(&self, account: &AccountId) {
-        for kind in [Kind::Password, Kind::RefreshToken, Kind::SmtpPassword] {
-            let key = kind.key(account);
-            match self {
-                Secrets::System => {
-                    system::remove(&key);
-                    if let Some(path) = fallback() {
-                        let _ = file_set(&path, &key, None);
-                    }
+        for kind in Kind::ALL {
+            self.remove(account, kind);
+        }
+    }
+
+    pub fn remove(&self, account: &AccountId, kind: Kind) {
+        let key = kind.key(account);
+        match self {
+            Secrets::System => {
+                system::remove(&key);
+                if let Some(path) = fallback() {
+                    let _ = file_set(&path, &key, None);
                 }
-                Secrets::File(path) => {
-                    let _ = file_set(path, &key, None);
-                }
+            }
+            Secrets::File(path) => {
+                let _ = file_set(path, &key, None);
             }
         }
     }
