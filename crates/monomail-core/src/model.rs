@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// An account's id: a short slug the user never sees, stable across renames.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub struct AccountId(pub String);
 
@@ -89,6 +91,17 @@ impl Role {
     }
 }
 
+impl Mailbox {
+    /// What the sidebar calls it: a role's own name, so every account's
+    /// INBOX or `[Gmail]/Sent Mail` reads alike, or the name it was given.
+    pub fn title(&self) -> &str {
+        match self.role {
+            Role::Custom => &self.name,
+            role => role.name(),
+        }
+    }
+}
+
 /// A mailbox as the store keeps it: an IMAP folder, a JMAP mailbox or a
 /// Gmail label.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,7 +135,10 @@ pub struct Address {
 impl Address {
     pub fn new(name: Option<&str>, email: &str) -> Address {
         Address {
-            name: name.map(str::trim).filter(|n| !n.is_empty()).map(String::from),
+            name: name
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(String::from),
             email: email.trim().to_string(),
         }
     }
@@ -153,9 +169,7 @@ impl Address {
         {
             let email = text[open + 1..close].trim();
             let name = text[..open].trim().trim_matches('"').trim();
-            return email
-                .contains('@')
-                .then(|| Address::new(Some(name), email));
+            return email.contains('@').then(|| Address::new(Some(name), email));
         }
         text.contains('@').then(|| Address::new(None, text))
     }

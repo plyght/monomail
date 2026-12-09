@@ -2,7 +2,9 @@
 //! can be in several mailboxes, and the server's state strings say what
 //! changed since the last sync.
 
-use super::{BODIES_UP_FRONT, Backend, Credential, FIRST_SYNC, Filed, Report, http, network, server};
+use super::{
+    BODIES_UP_FRONT, Backend, Credential, FIRST_SYNC, Filed, Report, http, network, server,
+};
 use crate::accounts::Account;
 use crate::model::{AccountId, Flags, MailboxId, MessageId, Role};
 use crate::store::{Envelope, FlagChange, Incoming, Op, RemoteMailbox, Store};
@@ -81,12 +83,17 @@ struct RawSession {
 fn parse_session(body: &[u8], base: &str) -> Result<Session> {
     let raw: RawSession = serde_json::from_slice(body)
         .map_err(|e| server(format!("The server's JMAP session didn't make sense: {e}.")))?;
-    let account_id = raw
+    let account_id = raw.primary_accounts.get(MAIL).cloned().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Unsupported,
+            "This JMAP server has no mail account.",
+        )
+    })?;
+    let submission_account_id = raw
         .primary_accounts
-        .get(MAIL)
+        .get(SUBMISSION)
         .cloned()
-        .ok_or_else(|| Error::new(ErrorCode::Unsupported, "This JMAP server has no mail account."))?;
-    let submission_account_id = raw.primary_accounts.get(SUBMISSION).cloned().unwrap_or_else(|| account_id.clone());
+        .unwrap_or_else(|| account_id.clone());
     let core = raw.capabilities.get(CORE);
     let limit = |name: &str, fallback: usize| {
         core.and_then(|c| c.get(name))
@@ -99,9 +106,10 @@ fn parse_session(body: &[u8], base: &str) -> Result<Session> {
     }
     let absolute = |url: &str| -> String {
         // A template's braces survive the join.
-        url::Url::parse(base)
-            .and_then(|b| b.join(url))
-            .map_or_else(|_| url.to_string(), |u| u.to_string().replace("%7B", "{").replace("%7D", "}"))
+        url::Url::parse(base).and_then(|b| b.join(url)).map_or_else(
+            |_| url.to_string(),
+            |u| u.to_string().replace("%7B", "{").replace("%7D", "}"),
+        )
     };
     Ok(Session {
         account_id,
@@ -109,7 +117,10 @@ fn parse_session(body: &[u8], base: &str) -> Result<Session> {
         api_url: absolute(&raw.api_url),
         download_url: absolute(&raw.download_url),
         upload_url: absolute(&raw.upload_url),
-        event_source_url: raw.event_source_url.filter(|u| !u.is_empty()).map(|u| absolute(&u)),
+        event_source_url: raw
+            .event_source_url
+            .filter(|u| !u.is_empty())
+            .map(|u| absolute(&u)),
         using,
         max_get: limit("maxObjectsInGet", 500).min(500),
         max_calls: limit("maxCallsInRequest", 16).min(16),
@@ -146,7 +157,11 @@ impl SyncState {
     }
 
     fn encode(&self) -> String {
-        format!("{}{}", SyncState::PREFIX, serde_json::to_string(self).unwrap_or_default())
+        format!(
+            "{}{}",
+            SyncState::PREFIX,
+            serde_json::to_string(self).unwrap_or_default()
+        )
     }
 }
 
@@ -220,7 +235,9 @@ struct SetError {
 
 impl SetError {
     fn sentence(&self) -> String {
-        self.description.clone().unwrap_or_else(|| self.kind.clone())
+        self.description
+            .clone()
+            .unwrap_or_else(|| self.kind.clone())
     }
 }
 
@@ -246,10 +263,18 @@ impl SetResponse {
             .iter()
             .chain(&self.not_updated)
             .flat_map(|m| m.values())
-            .chain(self.not_destroyed.iter().flat_map(|m| m.values()).filter(|e| e.kind != "notFound"))
+            .chain(
+                self.not_destroyed
+                    .iter()
+                    .flat_map(|m| m.values())
+                    .filter(|e| e.kind != "notFound"),
+            )
             .next();
         match failed {
-            Some(e) => Err(server(format!("The server wouldn't {what}: {}.", e.sentence().trim_end_matches('.')))),
+            Some(e) => Err(server(format!(
+                "The server wouldn't {what}: {}.",
+                e.sentence().trim_end_matches('.')
+            ))),
             None => Ok(()),
         }
     }
@@ -292,7 +317,9 @@ impl Responses {
             .find(|(name, _, call)| name == "error" && call == id)
             .map(|(_, args, _)| {
                 (
-                    args.get("type").and_then(Value::as_str).unwrap_or("serverFail"),
+                    args.get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("serverFail"),
                     args.get("description").and_then(Value::as_str),
                 )
             })
@@ -311,7 +338,11 @@ impl Responses {
             .find(|(name, _, call)| name == method && call == id)
             .map(|(_, args, _)| args)
             .ok_or_else(|| server(format!("The server didn't answer {method}.")))?;
-        T::deserialize(args).map_err(|e| server(format!("The server's answer to {method} didn't make sense: {e}.")))
+        T::deserialize(args).map_err(|e| {
+            server(format!(
+                "The server's answer to {method} didn't make sense: {e}."
+            ))
+        })
     }
 }
 
@@ -357,7 +388,11 @@ fn role(jmap: Option<&str>) -> Role {
 }
 
 fn flags(keywords: &HashMap<String, bool>) -> Flags {
-    let has = |k: &str| keywords.iter().any(|(name, on)| *on && name.eq_ignore_ascii_case(k));
+    let has = |k: &str| {
+        keywords
+            .iter()
+            .any(|(name, on)| *on && name.eq_ignore_ascii_case(k))
+    };
     Flags {
         seen: has("$seen"),
         flagged: has("$flagged"),
@@ -372,7 +407,11 @@ fn flags(keywords: &HashMap<String, bool>) -> Flags {
 fn header_only(email: &JEmail) -> Vec<u8> {
     let mut out = String::new();
     for name in HEADERS {
-        let Some(value) = email.rest.get(&header_property(name)).and_then(Value::as_str) else {
+        let Some(value) = email
+            .rest
+            .get(&header_property(name))
+            .and_then(Value::as_str)
+        else {
             continue;
         };
         let value = value.trim_end_matches(['\r', '\n']);
@@ -396,11 +435,20 @@ fn header_property(name: &str) -> String {
 }
 
 fn email_properties() -> Vec<String> {
-    ["id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt", "preview"]
-        .into_iter()
-        .map(String::from)
-        .chain(HEADERS.iter().map(|h| header_property(h)))
-        .collect()
+    [
+        "id",
+        "blobId",
+        "threadId",
+        "mailboxIds",
+        "keywords",
+        "size",
+        "receivedAt",
+        "preview",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain(HEADERS.iter().map(|h| header_property(h)))
+    .collect()
 }
 
 /// What the store keeps of an email: its body if `raw` is given, else its
@@ -476,7 +524,14 @@ fn keyword_patch(change: &FlagChange) -> Map<String, Value> {
         ("$forwarded", change.forwarded),
     ]
     .into_iter()
-    .filter_map(|(k, v)| v.map(|on| (format!("keywords/{k}"), if on { Value::Bool(true) } else { Value::Null })))
+    .filter_map(|(k, v)| {
+        v.map(|on| {
+            (
+                format!("keywords/{k}"),
+                if on { Value::Bool(true) } else { Value::Null },
+            )
+        })
+    })
     .collect()
 }
 
@@ -485,7 +540,8 @@ impl Jmap {
         let authorization = match credential {
             Credential::Password(password) => format!(
                 "Basic {}",
-                base64::engine::general_purpose::STANDARD.encode(format!("{}:{password}", account.email))
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("{}:{password}", account.email))
             ),
             Credential::Bearer(token) => format!("Bearer {token}"),
         };
@@ -501,11 +557,16 @@ impl Jmap {
         if status == 401 || status == 403 {
             return Err(Error::new(
                 ErrorCode::Auth,
-                format!("The server didn't accept the password for {}.", account.email),
+                format!(
+                    "The server didn't accept the password for {}.",
+                    account.email
+                ),
             ));
         }
         if !(200..300).contains(&status) {
-            return Err(server(format!("The JMAP server answered {status} for its session.")));
+            return Err(server(format!(
+                "The JMAP server answered {status} for its session."
+            )));
         }
         Ok(Jmap {
             agent,
@@ -524,13 +585,19 @@ impl Jmap {
             return Ok(());
         }
         if status == 401 || status == 403 {
-            return Err(Error::new(ErrorCode::Auth, format!("Sign in to {} again.", self.email)));
+            return Err(Error::new(
+                ErrorCode::Auth,
+                format!("Sign in to {} again.", self.email),
+            ));
         }
         let detail = serde_json::from_slice::<Value>(body)
             .ok()
             .and_then(|v| v.get("detail").and_then(Value::as_str).map(String::from))
             .unwrap_or_else(|| format!("HTTP {status}"));
-        Err(server(format!("The JMAP server refused the request: {}.", detail.trim_end_matches('.'))))
+        Err(server(format!(
+            "The JMAP server refused the request: {}.",
+            detail.trim_end_matches('.')
+        )))
     }
 
     /// Makes one API request of several method calls, each `(id, method, args)`.
@@ -539,12 +606,15 @@ impl Jmap {
             .into_iter()
             .map(|(id, method, mut args)| {
                 if let Some(obj) = args.as_object_mut() {
-                    let account = if method.starts_with("EmailSubmission") || method.starts_with("Identity") {
+                    let account = if method.starts_with("EmailSubmission")
+                        || method.starts_with("Identity")
+                    {
                         &self.session.submission_account_id
                     } else {
                         &self.session.account_id
                     };
-                    obj.entry("accountId").or_insert_with(|| account.clone().into());
+                    obj.entry("accountId")
+                        .or_insert_with(|| account.clone().into());
                 }
                 json!([method, args, id])
             })
@@ -567,11 +637,13 @@ impl Jmap {
             .read_to_vec()
             .map_err(network)?;
         self.check_status(status, &body)?;
-        serde_json::from_slice(&body).map_err(|e| server(format!("The JMAP server's answer didn't make sense: {e}.")))
+        serde_json::from_slice(&body)
+            .map_err(|e| server(format!("The JMAP server's answer didn't make sense: {e}.")))
     }
 
     fn call_one<T: DeserializeOwned>(&self, method: &str, args: Value) -> Result<T> {
-        self.call(vec![("0".into(), method, args)])?.get("0", method)
+        self.call(vec![("0".into(), method, args)])?
+            .get("0", method)
     }
 
     fn download(&self, blob_id: &str) -> Result<Vec<u8>> {
@@ -605,7 +677,10 @@ impl Jmap {
     }
 
     fn upload(&self, raw: &[u8]) -> Result<String> {
-        let url = expand(&self.session.upload_url, &[("accountId", &self.session.account_id)]);
+        let url = expand(
+            &self.session.upload_url,
+            &[("accountId", &self.session.account_id)],
+        );
         let mut response = self
             .agent
             .post(&url)
@@ -619,8 +694,11 @@ impl Jmap {
         let status = response.status().as_u16();
         let body = response.body_mut().read_to_vec().map_err(network)?;
         self.check_status(status, &body)?;
-        let upload: Upload =
-            serde_json::from_slice(&body).map_err(|e| server(format!("The server's upload answer didn't make sense: {e}.")))?;
+        let upload: Upload = serde_json::from_slice(&body).map_err(|e| {
+            server(format!(
+                "The server's upload answer didn't make sense: {e}."
+            ))
+        })?;
         Ok(upload.blob_id)
     }
 
@@ -635,7 +713,11 @@ impl Jmap {
                 .iter()
                 .enumerate()
                 .map(|(i, chunk)| {
-                    (i.to_string(), "Email/get", json!({ "ids": chunk, "properties": properties }))
+                    (
+                        i.to_string(),
+                        "Email/get",
+                        json!({ "ids": chunk, "properties": properties }),
+                    )
                 })
                 .collect();
             let responses = self.call(calls)?;
@@ -659,7 +741,12 @@ impl Jmap {
 
     /// Bodies for the first `limit` of `emails` the store lacks. A body that
     /// fails to download arrives later, when opened.
-    fn bodies(&self, store: &Store, emails: &[&JEmail], limit: usize) -> Result<HashMap<String, Vec<u8>>> {
+    fn bodies(
+        &self,
+        store: &Store,
+        emails: &[&JEmail],
+        limit: usize,
+    ) -> Result<HashMap<String, Vec<u8>>> {
         let mut out = HashMap::new();
         for email in emails.iter().take(limit) {
             let complete = match store.by_remote(&self.account, &email.id)? {
@@ -680,7 +767,13 @@ impl Jmap {
 
     /// Writes emails and forgets destroyed ones in one transaction. Returns
     /// the ids of messages the store didn't have before.
-    fn write(&self, store: &Store, emails: &[JEmail], mut bodies: HashMap<String, Vec<u8>>, destroyed: &[String]) -> Result<Vec<MessageId>> {
+    fn write(
+        &self,
+        store: &Store,
+        emails: &[JEmail],
+        mut bodies: HashMap<String, Vec<u8>>,
+        destroyed: &[String],
+    ) -> Result<Vec<MessageId>> {
         let boxes = self.boxes(store)?;
         store.batch(|store| {
             let mut new = Vec::new();
@@ -704,7 +797,12 @@ impl Jmap {
 
     /// Reads the newest emails afresh, for a first sync or when the server
     /// can't say what changed. Returns the new Email state and new messages.
-    fn full_sync(&self, store: &Store, first: bool, query: Option<(String, Vec<String>)>) -> Result<(String, Vec<MessageId>)> {
+    fn full_sync(
+        &self,
+        store: &Store,
+        first: bool,
+        query: Option<(String, Vec<String>)>,
+    ) -> Result<(String, Vec<MessageId>)> {
         let (state, ids) = match query {
             Some(found) => found,
             None => {
@@ -743,8 +841,15 @@ impl Jmap {
 
     /// Follows Email/changes from the first answer in `responses`. None when
     /// the server can't say what changed.
-    fn changes(&self, store: &Store, responses: &Responses) -> Result<Option<(String, Vec<MessageId>)>> {
-        let cannot = |r: &Responses| r.error("c").is_some_and(|(kind, _)| kind == "cannotCalculateChanges");
+    fn changes(
+        &self,
+        store: &Store,
+        responses: &Responses,
+    ) -> Result<Option<(String, Vec<MessageId>)>> {
+        let cannot = |r: &Responses| {
+            r.error("c")
+                .is_some_and(|(kind, _)| kind == "cannotCalculateChanges")
+        };
         if cannot(responses) {
             return Ok(None);
         }
@@ -757,7 +862,11 @@ impl Jmap {
             if !changes.has_more_changes {
                 break;
             }
-            let more = self.call(vec![("c".into(), "Email/changes", changes_args(&changes.new_state))])?;
+            let more = self.call(vec![(
+                "c".into(),
+                "Email/changes",
+                changes_args(&changes.new_state),
+            )])?;
             if cannot(&more) {
                 return Ok(None);
             }
@@ -803,7 +912,8 @@ impl Jmap {
 
     /// Patches one email with `patch`.
     fn update_email(&self, remote: &str, patch: Map<String, Value>, what: &str) -> Result<()> {
-        let set: SetResponse = self.call_one("Email/set", json!({ "update": { remote: patch } }))?;
+        let set: SetResponse =
+            self.call_one("Email/set", json!({ "update": { remote: patch } }))?;
         set.check(what)
     }
 
@@ -830,7 +940,8 @@ impl Jmap {
 
     fn identity(&mut self, from: &str) -> Result<String> {
         if self.identities.is_none() {
-            let got: GetResponse<Identity> = self.call_one("Identity/get", json!({ "ids": null }))?;
+            let got: GetResponse<Identity> =
+                self.call_one("Identity/get", json!({ "ids": null }))?;
             self.identities = Some(got.list);
         }
         let identities = self.identities.as_deref().unwrap_or_default();
@@ -890,7 +1001,10 @@ impl Backend for Jmap {
                 None => self.full_sync(store, false, None)?,
             },
         };
-        let state = SyncState { mailbox: Some(mailboxes.state), email: Some(email_state) };
+        let state = SyncState {
+            mailbox: Some(mailboxes.state),
+            email: Some(email_state),
+        };
         store.set_sync_state(&self.account, None, &state.encode())?;
         self.known = state;
         Ok(Report { new })
@@ -898,7 +1012,10 @@ impl Backend for Jmap {
 
     fn fetch(&mut self, store: &Store, message: MessageId) -> Result<()> {
         let remote = self.message_remote(store, message)?;
-        let got: GetResponse<JEmail> = self.call_one("Email/get", json!({ "ids": [remote], "properties": ["id", "blobId"] }))?;
+        let got: GetResponse<JEmail> = self.call_one(
+            "Email/get",
+            json!({ "ids": [remote], "properties": ["id", "blobId"] }),
+        )?;
         let blob = got
             .list
             .first()
@@ -915,28 +1032,58 @@ impl Backend for Jmap {
                 if patch.is_empty() {
                     return Ok(());
                 }
-                self.update_email(&self.message_remote(store, *message)?, patch, "change the message's flags")
+                self.update_email(
+                    &self.message_remote(store, *message)?,
+                    patch,
+                    "change the message's flags",
+                )
             }
             Op::Move { message, from, to } => {
                 let mut patch = Map::new();
-                patch.insert(format!("mailboxIds/{}", self.mailbox_remote(store, *from)?), Value::Null);
-                patch.insert(format!("mailboxIds/{}", self.mailbox_remote(store, *to)?), Value::Bool(true));
-                self.update_email(&self.message_remote(store, *message)?, patch, "move the message")
+                patch.insert(
+                    format!("mailboxIds/{}", self.mailbox_remote(store, *from)?),
+                    Value::Null,
+                );
+                patch.insert(
+                    format!("mailboxIds/{}", self.mailbox_remote(store, *to)?),
+                    Value::Bool(true),
+                );
+                self.update_email(
+                    &self.message_remote(store, *message)?,
+                    patch,
+                    "move the message",
+                )
             }
-            Op::Label { message, mailbox, add } => {
+            Op::Label {
+                message,
+                mailbox,
+                add,
+            } => {
                 let mut patch = Map::new();
                 let value = if *add { Value::Bool(true) } else { Value::Null };
-                patch.insert(format!("mailboxIds/{}", self.mailbox_remote(store, *mailbox)?), value);
-                let what = if *add { "add the message to the mailbox" } else { "take the message out of the mailbox" };
+                patch.insert(
+                    format!("mailboxIds/{}", self.mailbox_remote(store, *mailbox)?),
+                    value,
+                );
+                let what = if *add {
+                    "add the message to the mailbox"
+                } else {
+                    "take the message out of the mailbox"
+                };
                 self.update_email(&self.message_remote(store, *message)?, patch, what)
             }
             Op::Destroy { message } => {
                 let remote = self.message_remote(store, *message)?;
-                let set: SetResponse = self.call_one("Email/set", json!({ "destroy": [remote] }))?;
+                let set: SetResponse =
+                    self.call_one("Email/set", json!({ "destroy": [remote] }))?;
                 set.check("delete the message")
             }
             Op::Append { draft: Some(_), .. } => Ok(()),
-            Op::Append { mailbox, raw_from_outbox, draft: None } => {
+            Op::Append {
+                mailbox,
+                raw_from_outbox,
+                draft: None,
+            } => {
                 let Some(outgoing) = raw_from_outbox else {
                     return Ok(());
                 };
@@ -960,9 +1107,16 @@ impl Backend for Jmap {
                     let created = imported.created.as_ref().and_then(|c| c.get("a"));
                     let incoming = Incoming {
                         remote: id,
-                        flags: Flags { seen: true, draft: target.role == Role::Drafts, ..Flags::default() },
+                        flags: Flags {
+                            seen: true,
+                            draft: target.role == Role::Drafts,
+                            ..Flags::default()
+                        },
                         mailboxes: vec![(target.id, None)],
-                        thread: created.and_then(|c| c.get("threadId")).and_then(Value::as_str).map(String::from),
+                        thread: created
+                            .and_then(|c| c.get("threadId"))
+                            .and_then(Value::as_str)
+                            .map(String::from),
                         received: Some(crate::now()),
                         size: raw.len(),
                         complete: true,
@@ -975,7 +1129,10 @@ impl Backend for Jmap {
             }
             Op::CreateMailbox { name } => {
                 let (parent, name) = self.split_path(store, name)?;
-                self.mailbox_set(json!({ "create": { "a": { "name": name, "parentId": parent } } }), "create the mailbox")?;
+                self.mailbox_set(
+                    json!({ "create": { "a": { "name": name, "parentId": parent } } }),
+                    "create the mailbox",
+                )?;
                 self.refresh_mailboxes(store)
             }
             Op::RenameMailbox { mailbox, name } => {
@@ -989,7 +1146,10 @@ impl Backend for Jmap {
             }
             Op::DeleteMailbox { mailbox } => {
                 let remote = self.mailbox_remote(store, *mailbox)?;
-                self.mailbox_set(json!({ "destroy": [remote], "onDestroyRemoveEmails": true }), "delete the mailbox")?;
+                self.mailbox_set(
+                    json!({ "destroy": [remote], "onDestroyRemoveEmails": true }),
+                    "delete the mailbox",
+                )?;
                 self.refresh_mailboxes(store)
             }
         }
@@ -997,7 +1157,10 @@ impl Backend for Jmap {
 
     fn send(&mut self, store: &Store, raw: &[u8], envelope: &Envelope) -> Result<Filed> {
         if !self.session.using.iter().any(|u| u == SUBMISSION) {
-            return Err(Error::new(ErrorCode::Unsupported, "This JMAP server doesn't send mail."));
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "This JMAP server doesn't send mail.",
+            ));
         }
         let identity = self.identity(&envelope.from)?;
         let drafts = store.mailbox_with_role(&self.account, Role::Drafts)?;
@@ -1009,14 +1172,28 @@ impl Backend for Jmap {
             (Some(drafts), Some(sent)) => {
                 done.insert(format!("mailboxIds/{}", drafts.remote), Value::Null);
                 done.insert(format!("mailboxIds/{}", sent.remote), Value::Bool(true));
-                (drafts.remote.clone(), json!({ "$draft": true, "$seen": true }))
+                (
+                    drafts.remote.clone(),
+                    json!({ "$draft": true, "$seen": true }),
+                )
             }
-            (Some(drafts), None) => (drafts.remote.clone(), json!({ "$draft": true, "$seen": true })),
+            (Some(drafts), None) => (
+                drafts.remote.clone(),
+                json!({ "$draft": true, "$seen": true }),
+            ),
             (None, Some(sent)) => (sent.remote.clone(), json!({ "$seen": true })),
-            (None, None) => return Err(server("This account has no Drafts or Sent mailbox to send from.")),
+            (None, None) => {
+                return Err(server(
+                    "This account has no Drafts or Sent mailbox to send from.",
+                ));
+            }
         };
         let blob = self.upload(raw)?;
-        let rcpt: Vec<Value> = envelope.to.iter().map(|to| json!({ "email": to })).collect();
+        let rcpt: Vec<Value> = envelope
+            .to
+            .iter()
+            .map(|to| json!({ "email": to }))
+            .collect();
         let responses = self.call(vec![
             (
                 "i".into(),
@@ -1063,7 +1240,14 @@ impl Backend for Jmap {
         if timeout.is_zero() {
             return Ok(false);
         }
-        let url = expand(&template, &[("types", "Email,Mailbox"), ("closeafter", "no"), ("ping", "30")]);
+        let url = expand(
+            &template,
+            &[
+                ("types", "Email,Mailbox"),
+                ("closeafter", "no"),
+                ("ping", "30"),
+            ],
+        );
         let deadline = Instant::now() + timeout;
         let response = self
             .agent
@@ -1118,7 +1302,10 @@ impl Backend for Jmap {
 }
 
 /// Waits out a poll's interval when the server can't push.
-#[expect(clippy::disallowed_methods, reason = "A server without push has nothing to block on but time.")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "A server without push has nothing to block on but time."
+)]
 fn wait_out(timeout: Duration) {
     std::thread::sleep(timeout);
 }
@@ -1172,7 +1359,9 @@ mod tests {
     }"#;
 
     fn mailboxes() -> Vec<JMailbox> {
-        serde_json::from_str::<GetResponse<JMailbox>>(MAILBOXES).unwrap().list
+        serde_json::from_str::<GetResponse<JMailbox>>(MAILBOXES)
+            .unwrap()
+            .list
     }
 
     fn store_with_boxes() -> (Store, AccountId, HashMap<String, MailboxId>) {
@@ -1193,11 +1382,22 @@ mod tests {
         assert_eq!(s.account_id, "u1");
         assert_eq!(s.submission_account_id, "u1");
         assert_eq!(s.api_url, "https://api.example.com/jmap/api/");
-        assert_eq!(s.upload_url, "https://api.example.com/jmap/upload/{accountId}/");
+        assert_eq!(
+            s.upload_url,
+            "https://api.example.com/jmap/upload/{accountId}/"
+        );
         assert_eq!(s.using, vec![CORE, MAIL, SUBMISSION]);
         assert_eq!((s.max_get, s.max_calls), (500, 16));
         assert_eq!(
-            expand(&s.download_url, &[("accountId", "u1"), ("blobId", "B 1"), ("type", "message/rfc822"), ("name", "m.eml")]),
+            expand(
+                &s.download_url,
+                &[
+                    ("accountId", "u1"),
+                    ("blobId", "B 1"),
+                    ("type", "message/rfc822"),
+                    ("name", "m.eml")
+                ]
+            ),
             "https://www.example.com/jmap/download/u1/B%201/m.eml?type=message%2Frfc822"
         );
         assert!(s.event_source_url.unwrap().contains("{closeafter}"));
@@ -1244,7 +1444,12 @@ mod tests {
         assert!(!incoming.complete);
         assert_eq!(
             incoming.flags,
-            Flags { seen: true, flagged: true, forwarded: true, ..Flags::default() }
+            Flags {
+                seen: true,
+                flagged: true,
+                forwarded: true,
+                ..Flags::default()
+            }
         );
         let mut expected = vec![(boxes["P1"], None), (boxes["P4"], None)];
         expected.sort_unstable();
@@ -1283,17 +1488,25 @@ mod tests {
     fn recording_an_email_follows_it_between_mailboxes() {
         let (store, account, boxes) = store_with_boxes();
         let mut email: JEmail = serde_json::from_str(EMAIL).unwrap();
-        let id = record(&store, &account, &incoming(&email, &boxes, None)).unwrap().unwrap();
+        let id = record(&store, &account, &incoming(&email, &boxes, None))
+            .unwrap()
+            .unwrap();
         assert_eq!(store.memberships(id).unwrap().len(), 2);
 
         email.mailbox_ids = Some(HashMap::from([("P7".to_string(), true)]));
         email.keywords = Some(HashMap::new());
-        assert_eq!(record(&store, &account, &incoming(&email, &boxes, None)).unwrap(), Some(id));
+        assert_eq!(
+            record(&store, &account, &incoming(&email, &boxes, None)).unwrap(),
+            Some(id)
+        );
         assert_eq!(store.memberships(id).unwrap(), vec![(boxes["P7"], None)]);
         assert!(!store.flags(id).unwrap().seen);
 
         email.mailbox_ids = Some(HashMap::from([("Pgone".to_string(), true)]));
-        assert_eq!(record(&store, &account, &incoming(&email, &boxes, None)).unwrap(), None);
+        assert_eq!(
+            record(&store, &account, &incoming(&email, &boxes, None)).unwrap(),
+            None
+        );
         assert_eq!(store.by_remote(&account, "M1").unwrap(), None);
     }
 
@@ -1310,22 +1523,43 @@ mod tests {
         assert_eq!(r.error("c").map(|e| e.0), Some("cannotCalculateChanges"));
         let e = r.get::<ChangesResponse>("c", "Email/changes").unwrap_err();
         assert_eq!(e.code, ErrorCode::Server);
-        assert_eq!(e.message, "The server couldn't do Email/changes: cannotCalculateChanges.");
-        let e = r.get::<SetResponse>("u", "Email/set").unwrap().check("move the message").unwrap_err();
-        assert_eq!(e.message, "The server wouldn't move the message: No such email.");
-        assert!(r.get::<SetResponse>("d", "Email/set").unwrap().check("delete the message").is_ok());
+        assert_eq!(
+            e.message,
+            "The server couldn't do Email/changes: cannotCalculateChanges."
+        );
+        let e = r
+            .get::<SetResponse>("u", "Email/set")
+            .unwrap()
+            .check("move the message")
+            .unwrap_err();
+        assert_eq!(
+            e.message,
+            "The server wouldn't move the message: No such email."
+        );
+        assert!(
+            r.get::<SetResponse>("d", "Email/set")
+                .unwrap()
+                .check("delete the message")
+                .is_ok()
+        );
     }
 
     #[test]
     fn sync_state_round_trips_and_ignores_others() {
-        let state = SyncState { mailbox: Some("m1".into()), email: Some("e1".into()) };
+        let state = SyncState {
+            mailbox: Some("m1".into()),
+            email: Some("e1".into()),
+        };
         assert_eq!(SyncState::parse(&state.encode()), state);
         assert_eq!(SyncState::parse("42"), SyncState::default());
     }
 
     #[test]
     fn push_counts_only_changes_past_what_was_synced() {
-        let known = SyncState { mailbox: Some("m1".into()), email: Some("e1".into()) };
+        let known = SyncState {
+            mailbox: Some("m1".into()),
+            email: Some("e1".into()),
+        };
         let same = r#"{"@type":"StateChange","changed":{"u1":{"Email":"e1","Mailbox":"m1","Thread":"t2"}}}"#;
         let newer = r#"{"@type":"StateChange","changed":{"u1":{"Email":"e2"}}}"#;
         let other = r#"{"@type":"StateChange","changed":{"u2":{"Email":"e2"}}}"#;
@@ -1338,7 +1572,14 @@ mod tests {
 
     #[test]
     fn flag_changes_patch_keywords() {
-        let patch = keyword_patch(&FlagChange { seen: Some(true), flagged: Some(false), ..FlagChange::default() });
-        assert_eq!(Value::Object(patch), json!({ "keywords/$seen": true, "keywords/$flagged": null }));
+        let patch = keyword_patch(&FlagChange {
+            seen: Some(true),
+            flagged: Some(false),
+            ..FlagChange::default()
+        });
+        assert_eq!(
+            Value::Object(patch),
+            json!({ "keywords/$seen": true, "keywords/$flagged": null })
+        );
     }
 }

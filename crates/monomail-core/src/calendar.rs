@@ -31,7 +31,11 @@ fn lines(text: &str) -> Vec<(String, String, String)> {
         .filter_map(|line| {
             let (head, value) = line.split_once(':')?;
             let (name, params) = head.split_once(';').unwrap_or((head, ""));
-            Some((name.to_ascii_uppercase(), params.to_string(), value.to_string()))
+            Some((
+                name.to_ascii_uppercase(),
+                params.to_string(),
+                value.to_string(),
+            ))
         })
         .collect()
 }

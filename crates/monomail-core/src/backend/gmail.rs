@@ -72,14 +72,23 @@ impl Gmail {
                 ));
             }
         };
-        let gmail = Gmail { account: account.id.clone(), token, agent: http() };
+        let gmail = Gmail {
+            account: account.id.clone(),
+            token,
+            agent: http(),
+        };
         gmail.api::<Profile>(Method::Get, "profile", None)?;
         Ok(gmail)
     }
 
     // HTTP
 
-    fn request(&self, method: Method, url: &str, body: Option<(&str, Vec<u8>)>) -> Result<(u16, Option<String>, Vec<u8>)> {
+    fn request(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<(&str, Vec<u8>)>,
+    ) -> Result<(u16, Option<String>, Vec<u8>)> {
         let auth = format!("Bearer {}", self.token);
         let result = match method {
             Method::Get => self.agent.get(url).header("Authorization", &auth).call(),
@@ -91,7 +100,9 @@ impl Gmail {
                 }
                 .header("Authorization", &auth);
                 match body {
-                    Some((content_type, bytes)) => builder.content_type(content_type).send(&bytes[..]),
+                    Some((content_type, bytes)) => {
+                        builder.content_type(content_type).send(&bytes[..])
+                    }
                     None => builder.send_empty(),
                 }
             }
@@ -103,20 +114,44 @@ impl Gmail {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .map(String::from);
-        let bytes = response.body_mut().with_config().limit(BODY_LIMIT).read_to_vec().map_err(network)?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(BODY_LIMIT)
+            .read_to_vec()
+            .map_err(network)?;
         Ok((status, content_type, bytes))
     }
 
     /// Calls `path` under the user's API root and parses the JSON reply.
-    fn api<T: serde::de::DeserializeOwned>(&self, method: Method, path: &str, body: Option<Value>) -> Result<T> {
+    fn api<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<T> {
         let bytes = self.api_bytes(method, path, body)?;
-        let bytes = if bytes.iter().all(u8::is_ascii_whitespace) { &b"{}"[..] } else { &bytes[..] };
-        serde_json::from_slice(bytes).map_err(|e| Error::new(ErrorCode::Server, format!("Gmail sent something unexpected: {e}")))
+        let bytes = if bytes.iter().all(u8::is_ascii_whitespace) {
+            &b"{}"[..]
+        } else {
+            &bytes[..]
+        };
+        serde_json::from_slice(bytes).map_err(|e| {
+            Error::new(
+                ErrorCode::Server,
+                format!("Gmail sent something unexpected: {e}"),
+            )
+        })
     }
 
     fn api_bytes(&self, method: Method, path: &str, body: Option<Value>) -> Result<Vec<u8>> {
         let url = format!("{API}/{path}");
-        let body = body.map(|v| ("application/json", serde_json::to_vec(&v).unwrap_or_default()));
+        let body = body.map(|v| {
+            (
+                "application/json",
+                serde_json::to_vec(&v).unwrap_or_default(),
+            )
+        });
         let (status, _, bytes) = self.request(method, &url, body)?;
         check(status, &bytes)?;
         Ok(bytes)
@@ -135,16 +170,28 @@ impl Gmail {
     /// Parts the batch couldn't answer are fetched one at a time.
     fn get_messages(&self, ids: &[String], query: &str) -> Result<Vec<(String, Option<Message>)>> {
         if ids.len() <= 1 {
-            return ids.iter().map(|id| Ok((id.clone(), self.get_message(id, query)?))).collect();
+            return ids
+                .iter()
+                .map(|id| Ok((id.clone(), self.get_message(id, query)?)))
+                .collect();
         }
-        let paths: Vec<String> = ids.iter().map(|id| format!("/gmail/v1/users/me/messages/{id}?{query}")).collect();
+        let paths: Vec<String> = ids
+            .iter()
+            .map(|id| format!("/gmail/v1/users/me/messages/{id}?{query}"))
+            .collect();
         let body = batch_body(BOUNDARY, &paths);
         let content_type = format!("multipart/mixed; boundary={BOUNDARY}");
-        let (status, reply_type, bytes) = self.request(Method::Post, BATCH, Some((&content_type, body.into_bytes())))?;
+        let (status, reply_type, bytes) = self.request(
+            Method::Post,
+            BATCH,
+            Some((&content_type, body.into_bytes())),
+        )?;
         check(status, &bytes)?;
         let mut got: Vec<Option<Option<Message>>> = (0..ids.len()).map(|_| None).collect();
         for part in parse_batch(reply_type.as_deref().unwrap_or(""), &bytes) {
-            let Some(slot) = part.index.and_then(|i| got.get_mut(i)) else { continue };
+            let Some(slot) = part.index.and_then(|i| got.get_mut(i)) else {
+                continue;
+            };
             match part.status {
                 200..=299 => {
                     if let Ok(message) = serde_json::from_slice::<Message>(&part.body) {
@@ -192,7 +239,10 @@ impl Gmail {
         let mut ids = Vec::new();
         let mut page: Option<String> = None;
         while ids.len() < limit {
-            let mut path = format!("messages?includeSpamTrash=true&maxResults={}", (limit - ids.len()).min(500));
+            let mut path = format!(
+                "messages?includeSpamTrash=true&maxResults={}",
+                (limit - ids.len()).min(500)
+            );
             if let Some(token) = &page {
                 path.push_str(&format!("&pageToken={}", encode(token)));
             }
@@ -244,7 +294,12 @@ impl Gmail {
     }
 
     /// Fetches what's new or unknown, bodies for the newest; ids come newest first.
-    fn fetch_unknown(&self, store: &Store, boxes: &HashMap<String, MailboxId>, ids: &[String]) -> Result<Vec<MessageId>> {
+    fn fetch_unknown(
+        &self,
+        store: &Store,
+        boxes: &HashMap<String, MailboxId>,
+        ids: &[String],
+    ) -> Result<Vec<MessageId>> {
         let split = ids.len().min(BODIES_UP_FRONT);
         let mut new = self.fetch_and_save(store, boxes, &ids[..split], RAW, RAW_CHUNK)?;
         new.extend(self.fetch_and_save(store, boxes, &ids[split..], &metadata_query(), CHUNK)?);
@@ -282,7 +337,12 @@ impl Gmail {
     }
 
     /// Applies the history since `start`; None when it has expired.
-    fn history_sync(&self, store: &Store, boxes: &HashMap<String, MailboxId>, start: &str) -> Result<Option<Vec<MessageId>>> {
+    fn history_sync(
+        &self,
+        store: &Store,
+        boxes: &HashMap<String, MailboxId>,
+        start: &str,
+    ) -> Result<Option<Vec<MessageId>>> {
         let mut records = Vec::new();
         let mut page: Option<String> = None;
         let mut latest: Option<String> = None;
@@ -297,7 +357,9 @@ impl Gmail {
             }
             let reply: HistoryResponse = match self.api(Method::Get, &path, None) {
                 Ok(reply) => reply,
-                Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Invalid) => return Ok(None),
+                Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Invalid) => {
+                    return Ok(None);
+                }
                 Err(e) => return Err(e),
             };
             records.extend(reply.history);
@@ -339,7 +401,10 @@ impl Gmail {
         self.fetch_and_save(store, boxes, &touched, MINIMAL, CHUNK)?;
         let latest = match latest {
             Some(latest) => latest,
-            None => self.api::<Profile>(Method::Get, "profile", None)?.history_id,
+            None => {
+                self.api::<Profile>(Method::Get, "profile", None)?
+                    .history_id
+            }
         };
         store.set_sync_state(&self.account, None, &latest)?;
         Ok(Some(new))
@@ -377,10 +442,12 @@ impl Backend for Gmail {
         let found = self
             .get_message(&remote, RAW)?
             .ok_or_else(|| Error::not_found("That message is gone from Gmail."))?;
-        let raw = found
-            .raw
-            .as_deref()
-            .ok_or_else(|| Error::new(ErrorCode::Server, "Gmail sent the message without its body."))?;
+        let raw = found.raw.as_deref().ok_or_else(|| {
+            Error::new(
+                ErrorCode::Server,
+                "Gmail sent the message without its body.",
+            )
+        })?;
         store.set_raw(message, &decode(raw)?)
     }
 
@@ -408,7 +475,11 @@ impl Backend for Gmail {
                 let add: Vec<&str> = to.as_deref().into_iter().collect();
                 self.modify(&id, &add, &remove)
             }
-            Op::Label { message, mailbox, add } => {
+            Op::Label {
+                message,
+                mailbox,
+                add,
+            } => {
                 let (_, id) = store.remote(*message)?;
                 let (label, role) = Gmail::label_of(store, *mailbox)?;
                 if role == Role::Trash {
@@ -417,7 +488,11 @@ impl Backend for Gmail {
                     return Ok(());
                 }
                 let Some(label) = label else { return Ok(()) };
-                if *add { self.modify(&id, &[&label], &[]) } else { self.modify(&id, &[], &[&label]) }
+                if *add {
+                    self.modify(&id, &[&label], &[])
+                } else {
+                    self.modify(&id, &[], &[&label])
+                }
             }
             Op::Destroy { message } => {
                 let (_, id) = store.remote(*message)?;
@@ -426,13 +501,23 @@ impl Backend for Gmail {
                     _ => Ok(()),
                 }
             }
-            Op::Append { mailbox, raw_from_outbox, draft: _ } => {
+            Op::Append {
+                mailbox,
+                raw_from_outbox,
+                draft: _,
+            } => {
                 // A local draft alone has nothing to upload yet.
-                let Some(outbox) = raw_from_outbox else { return Ok(()) };
+                let Some(outbox) = raw_from_outbox else {
+                    return Ok(());
+                };
                 let raw = B64.encode(store.outgoing(*outbox)?.raw);
                 let (label, role) = Gmail::label_of(store, *mailbox)?;
                 if role == Role::Drafts {
-                    self.api_bytes(Method::Post, "drafts", Some(json!({ "message": { "raw": raw } })))?;
+                    self.api_bytes(
+                        Method::Post,
+                        "drafts",
+                        Some(json!({ "message": { "raw": raw } })),
+                    )?;
                 } else {
                     let labels: Vec<String> = label.into_iter().collect();
                     self.api_bytes(
@@ -454,7 +539,11 @@ impl Backend for Gmail {
             Op::RenameMailbox { mailbox, name } => {
                 let mailbox = store.mailbox(*mailbox)?;
                 let name = renamed_path(&mailbox.path, name);
-                self.api_bytes(Method::Patch, &format!("labels/{}", mailbox.remote), Some(json!({ "name": name })))?;
+                self.api_bytes(
+                    Method::Patch,
+                    &format!("labels/{}", mailbox.remote),
+                    Some(json!({ "name": name })),
+                )?;
                 self.refresh_mailboxes(store).map(drop)
             }
             Op::DeleteMailbox { mailbox } => {
@@ -474,7 +563,10 @@ impl Backend for Gmail {
         Ok(Filed::ByServer)
     }
 
-    #[expect(clippy::disallowed_methods, reason = "Gmail's push needs Pub/Sub, so this backend polls; the sync thread waits here.")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Gmail's push needs Pub/Sub, so this backend polls; the sync thread waits here."
+    )]
     fn wait(&mut self, timeout: Duration) -> Result<bool> {
         std::thread::sleep(timeout.min(POLL));
         Ok(false)
@@ -629,7 +721,10 @@ fn api_error(status: u16, body: &[u8]) -> Error {
         .or_else(|| value["error_description"].as_str())
         .or_else(|| error.as_str())
         .filter(|m| !m.is_empty())
-        .map_or_else(|| format!("Gmail answered {status}."), |m| format!("Gmail: {m}"));
+        .map_or_else(
+            || format!("Gmail answered {status}."),
+            |m| format!("Gmail: {m}"),
+        );
     let rate_limited = error["errors"].as_array().is_some_and(|errors| {
         errors.iter().any(|e| {
             matches!(
@@ -649,14 +744,22 @@ fn api_error(status: u16, body: &[u8]) -> Error {
 }
 
 fn check(status: u16, body: &[u8]) -> Result<()> {
-    if (200..300).contains(&status) { Ok(()) } else { Err(api_error(status, body)) }
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(api_error(status, body))
+    }
 }
 
 /// Decodes Gmail's base64url `raw`.
 fn decode(raw: &str) -> Result<Vec<u8>> {
     let clean: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    B64.decode(clean)
-        .map_err(|e| Error::new(ErrorCode::Server, format!("Gmail sent a message that doesn't decode: {e}")))
+    B64.decode(clean).map_err(|e| {
+        Error::new(
+            ErrorCode::Server,
+            format!("Gmail sent a message that doesn't decode: {e}"),
+        )
+    })
 }
 
 /// The mailboxes for Gmail's labels, with the synthetic All Mail.
@@ -769,7 +872,11 @@ fn incoming(message: &Message, boxes: &HashMap<String, MailboxId>) -> Result<Inc
         flags,
         mailboxes: mailboxes.into_iter().map(|m| (m, None)).collect(),
         thread: message.thread_id.clone(),
-        received: message.internal_date.as_deref().and_then(|d| d.parse::<i64>().ok()).map(|ms| ms / 1000),
+        received: message
+            .internal_date
+            .as_deref()
+            .and_then(|d| d.parse::<i64>().ok())
+            .map(|ms| ms / 1000),
         size: message.size_estimate.unwrap_or(0) as usize,
         preview: message.snippet.clone().filter(|_| !complete),
     })
@@ -777,7 +884,12 @@ fn incoming(message: &Message, boxes: &HashMap<String, MailboxId>) -> Result<Inc
 
 /// Saves a message and makes its mailboxes exactly its labels'. Returns its
 /// id when it's new to the store.
-fn save(store: &Store, account: &AccountId, boxes: &HashMap<String, MailboxId>, message: &Message) -> Result<Option<MessageId>> {
+fn save(
+    store: &Store,
+    account: &AccountId,
+    boxes: &HashMap<String, MailboxId>,
+    message: &Message,
+) -> Result<Option<MessageId>> {
     let mut incoming = incoming(message, boxes)?;
     let existing = store.by_remote(account, &message.id)?;
     if incoming.mailboxes.is_empty() {
@@ -836,12 +948,16 @@ fn changes(records: &[History]) -> Changes {
     let deleted: HashSet<String> = out.deleted.iter().cloned().collect();
     out.added.retain(|id| !deleted.contains(id));
     let added: HashSet<String> = out.added.iter().cloned().collect();
-    out.touched.retain(|id| !deleted.contains(id) && !added.contains(id));
+    out.touched
+        .retain(|id| !deleted.contains(id) && !added.contains(id));
     out
 }
 
 /// The labels to add and remove for a flag change.
-fn flag_labels(seen: Option<bool>, flagged: Option<bool>) -> (Vec<&'static str>, Vec<&'static str>) {
+fn flag_labels(
+    seen: Option<bool>,
+    flagged: Option<bool>,
+) -> (Vec<&'static str>, Vec<&'static str>) {
     let mut add = Vec::new();
     let mut remove = Vec::new();
     match seen {
@@ -970,7 +1086,11 @@ fn parse_batch(content_type: &str, body: &[u8]) -> Vec<Part> {
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|code| code.parse().ok())
             .unwrap_or(0);
-        parts.push(Part { index, status, body: payload.trim_end().as_bytes().to_vec() });
+        parts.push(Part {
+            index,
+            status,
+            body: payload.trim_end().as_bytes().to_vec(),
+        });
     }
     parts
 }
@@ -1000,10 +1120,18 @@ mod tests {
     }
 
     fn boxes() -> HashMap<String, MailboxId> {
-        [("INBOX", 1), ("SENT", 2), ("SPAM", 3), ("TRASH", 4), ("Label_1", 5), ("ALL", 6), ("DRAFT", 7)]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect()
+        [
+            ("INBOX", 1),
+            ("SENT", 2),
+            ("SPAM", 3),
+            ("TRASH", 4),
+            ("Label_1", 5),
+            ("ALL", 6),
+            ("DRAFT", 7),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
     }
 
     fn ids(list: &[&str]) -> Vec<String> {
@@ -1014,7 +1142,20 @@ mod tests {
     fn labels_become_mailboxes() {
         let boxes = remote_mailboxes(&labels());
         let remotes: Vec<&str> = boxes.iter().map(|b| b.remote.as_str()).collect();
-        assert_eq!(remotes, ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "IMPORTANT", "Label_1", "Label_2", "ALL"]);
+        assert_eq!(
+            remotes,
+            [
+                "INBOX",
+                "SENT",
+                "DRAFT",
+                "SPAM",
+                "TRASH",
+                "IMPORTANT",
+                "Label_1",
+                "Label_2",
+                "ALL"
+            ]
+        );
         let role = |remote: &str| boxes.iter().find(|b| b.remote == remote).unwrap();
         assert_eq!(role("INBOX").role, Role::Inbox);
         assert_eq!(role("DRAFT").role, Role::Drafts);
@@ -1023,7 +1164,10 @@ mod tests {
         assert_eq!(role("IMPORTANT").role, Role::Important);
         assert!(!role("INBOX").is_label);
         let all = role("ALL");
-        assert_eq!((all.role, all.name.as_str(), all.is_label), (Role::All, "All Mail", false));
+        assert_eq!(
+            (all.role, all.name.as_str(), all.is_label),
+            (Role::All, "All Mail", false)
+        );
         let clients = role("Label_2");
         assert_eq!(clients.path, "Work/Clients");
         assert_eq!(clients.name, "Clients");
@@ -1035,7 +1179,10 @@ mod tests {
 
     #[test]
     fn labels_give_flags_and_mailboxes() {
-        let (flags, mailboxes) = placement(&ids(&["INBOX", "UNREAD", "STARRED", "Label_1", "CATEGORY_UPDATES"]), &boxes());
+        let (flags, mailboxes) = placement(
+            &ids(&["INBOX", "UNREAD", "STARRED", "Label_1", "CATEGORY_UPDATES"]),
+            &boxes(),
+        );
         assert!(!flags.seen && flags.flagged && !flags.draft);
         assert_eq!(mailboxes, [1, 5, 6]);
 
@@ -1080,8 +1227,20 @@ mod tests {
         assert_eq!(parsed.subject, "Lunch?");
         assert_eq!(parsed.from.email, "ann@example.com");
         assert_eq!(parsed.from.name.as_deref(), Some("Ann Lee"));
-        assert!(parsed.message_id.as_deref().unwrap().contains("a1@example.com"));
-        assert!(parsed.in_reply_to.as_deref().unwrap().contains("a0@example.com"));
+        assert!(
+            parsed
+                .message_id
+                .as_deref()
+                .unwrap()
+                .contains("a1@example.com")
+        );
+        assert!(
+            parsed
+                .in_reply_to
+                .as_deref()
+                .unwrap()
+                .contains("a0@example.com")
+        );
         assert_eq!(parsed.references.len(), 2);
     }
 
@@ -1096,7 +1255,12 @@ mod tests {
         assert_eq!(decode(&B64.encode(&original)).unwrap(), original);
         assert!(decode("not base64!").is_err());
 
-        let message = Message { id: "1".into(), raw: Some(unpadded), label_ids: ids(&["SENT"]), ..Message::default() };
+        let message = Message {
+            id: "1".into(),
+            raw: Some(unpadded),
+            label_ids: ids(&["SENT"]),
+            ..Message::default()
+        };
         let incoming = incoming(&message, &boxes()).unwrap();
         assert!(incoming.complete);
         assert_eq!(incoming.raw, original);
@@ -1124,14 +1288,23 @@ mod tests {
         assert_eq!(reply.next_page_token.as_deref(), Some("next"));
         assert_eq!(
             changes(&reply.history),
-            Changes { added: ids(&["a"]), deleted: ids(&["d", "c"]), touched: ids(&["b"]) }
+            Changes {
+                added: ids(&["a"]),
+                deleted: ids(&["d", "c"]),
+                touched: ids(&["b"])
+            }
         );
     }
 
     #[test]
     fn batch_replies_split_into_parts() {
-        let body = batch_body("xyz", &ids(&["/gmail/v1/users/me/messages/a?format=minimal"]));
-        assert!(body.contains("Content-ID: <item0>\r\n\r\nGET /gmail/v1/users/me/messages/a?format=minimal\r\n"));
+        let body = batch_body(
+            "xyz",
+            &ids(&["/gmail/v1/users/me/messages/a?format=minimal"]),
+        );
+        assert!(body.contains(
+            "Content-ID: <item0>\r\n\r\nGET /gmail/v1/users/me/messages/a?format=minimal\r\n"
+        ));
         assert!(body.ends_with("--xyz--\r\n"));
 
         let reply = "--batch_abc\r\n\
@@ -1163,7 +1336,10 @@ HTTP/1.1 404 Not Found\r\n\
     fn errors_map_to_codes() {
         let body = br#"{"error": {"code": 403, "message": "Rate", "errors": [{"reason": "userRateLimitExceeded"}]}}"#;
         assert_eq!(api_error(403, body).code, ErrorCode::Server);
-        let error = api_error(401, br#"{"error": {"code": 401, "message": "Invalid Credentials"}}"#);
+        let error = api_error(
+            401,
+            br#"{"error": {"code": 401, "message": "Invalid Credentials"}}"#,
+        );
         assert_eq!(error.code, ErrorCode::Auth);
         assert!(error.message.contains("Invalid Credentials"));
         assert_eq!(api_error(403, b"{}").code, ErrorCode::Auth);
@@ -1173,8 +1349,14 @@ HTTP/1.1 404 Not Found\r\n\
 
     #[test]
     fn flag_changes_become_label_changes() {
-        assert_eq!(flag_labels(Some(false), Some(true)), (vec!["UNREAD", "STARRED"], vec![]));
-        assert_eq!(flag_labels(Some(true), Some(false)), (vec![], vec!["UNREAD", "STARRED"]));
+        assert_eq!(
+            flag_labels(Some(false), Some(true)),
+            (vec!["UNREAD", "STARRED"], vec![])
+        );
+        assert_eq!(
+            flag_labels(Some(true), Some(false)),
+            (vec![], vec!["UNREAD", "STARRED"])
+        );
         assert_eq!(flag_labels(None, None), (vec![], vec![]));
     }
 
@@ -1187,10 +1369,17 @@ HTTP/1.1 404 Not Found\r\n\
 
     #[test]
     fn hidden_recipients_go_in_bcc() {
-        let raw = b"From: me@example.org\r\nTo: Ann <ann@example.com>\r\nSubject: Hi\r\n\r\nHello\r\n";
-        let envelope = Envelope { from: "me@example.org".into(), to: ids(&["ANN@example.com"]) };
+        let raw =
+            b"From: me@example.org\r\nTo: Ann <ann@example.com>\r\nSubject: Hi\r\n\r\nHello\r\n";
+        let envelope = Envelope {
+            from: "me@example.org".into(),
+            to: ids(&["ANN@example.com"]),
+        };
         assert_eq!(with_bcc(raw, &envelope), raw.to_vec());
-        let envelope = Envelope { from: "me@example.org".into(), to: ids(&["ann@example.com", "bo@example.net"]) };
+        let envelope = Envelope {
+            from: "me@example.org".into(),
+            to: ids(&["ann@example.com", "bo@example.net"]),
+        };
         let sent = with_bcc(raw, &envelope);
         assert!(sent.starts_with(b"Bcc: bo@example.net\r\nFrom:"));
         let parsed = mime::parse(&sent).unwrap();
@@ -1201,8 +1390,11 @@ HTTP/1.1 404 Not Found\r\n\
     fn saving_reconciles_memberships_and_keeps_answered() {
         let store = Store::memory().unwrap();
         let account = AccountId("g".into());
-        let mailboxes = store.set_mailboxes(&account, &remote_mailboxes(&labels())).unwrap();
-        let boxes: HashMap<String, MailboxId> = mailboxes.into_iter().map(|m| (m.remote, m.id)).collect();
+        let mailboxes = store
+            .set_mailboxes(&account, &remote_mailboxes(&labels()))
+            .unwrap();
+        let boxes: HashMap<String, MailboxId> =
+            mailboxes.into_iter().map(|m| (m.remote, m.id)).collect();
         let raw = B64.encode(b"Subject: Hi\r\nFrom: a@b.c\r\nMessage-ID: <x@y>\r\n\r\nbody\r\n");
         let message = Message {
             id: "m1".into(),
@@ -1212,25 +1404,50 @@ HTTP/1.1 404 Not Found\r\n\
             ..Message::default()
         };
         let id = save(&store, &account, &boxes, &message).unwrap().unwrap();
-        let mut held: Vec<MailboxId> = store.memberships(id).unwrap().into_iter().map(|m| m.0).collect();
+        let mut held: Vec<MailboxId> = store
+            .memberships(id)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.0)
+            .collect();
         held.sort();
         let mut want = vec![boxes["INBOX"], boxes["Label_1"], boxes["ALL"]];
         want.sort();
         assert_eq!(held, want);
-        store.change_flags(id, crate::store::FlagChange { answered: Some(true), ..Default::default() }).unwrap();
+        store
+            .change_flags(
+                id,
+                crate::store::FlagChange {
+                    answered: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         // Archived and read: out of the Inbox and the label, still in All Mail.
-        let minimal = Message { id: "m1".into(), label_ids: ids(&["CATEGORY_UPDATES"]), ..Message::default() };
+        let minimal = Message {
+            id: "m1".into(),
+            label_ids: ids(&["CATEGORY_UPDATES"]),
+            ..Message::default()
+        };
         assert_eq!(save(&store, &account, &boxes, &minimal).unwrap(), None);
         assert_eq!(store.memberships(id).unwrap(), [(boxes["ALL"], None)]);
         let flags = store.flags(id).unwrap();
         assert!(flags.seen && flags.answered);
 
         // Trashed, then with no mailbox at all: gone.
-        let trashed = Message { id: "m1".into(), label_ids: ids(&["TRASH"]), ..Message::default() };
+        let trashed = Message {
+            id: "m1".into(),
+            label_ids: ids(&["TRASH"]),
+            ..Message::default()
+        };
         save(&store, &account, &boxes, &trashed).unwrap();
         assert_eq!(store.memberships(id).unwrap(), [(boxes["TRASH"], None)]);
-        let nowhere = Message { id: "m1".into(), label_ids: ids(&["SPAM", "CHAT"]), ..Message::default() };
+        let nowhere = Message {
+            id: "m1".into(),
+            label_ids: ids(&["SPAM", "CHAT"]),
+            ..Message::default()
+        };
         let mut no_spam = boxes.clone();
         no_spam.remove("SPAM");
         save(&store, &account, &no_spam, &nowhere).unwrap();

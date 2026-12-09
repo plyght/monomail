@@ -108,7 +108,9 @@ fn unsubscribe(message: &mail_parser::Message) -> Option<Unsubscribe> {
     let one_click = message
         .header_raw("List-Unsubscribe-Post")
         .is_some_and(|v| v.contains("One-Click"));
-    let web = urls.iter().find(|u| u.starts_with("https:") || u.starts_with("http:"));
+    let web = urls
+        .iter()
+        .find(|u| u.starts_with("https:") || u.starts_with("http:"));
     if let Some(web) = web {
         return Some(if one_click {
             Unsubscribe::OneClick(web.clone())
@@ -125,7 +127,10 @@ pub fn parse(raw: &[u8]) -> Option<Parsed> {
     let message = MessageParser::default().parse(raw)?;
     let mut parsed = Parsed {
         subject: message.subject().unwrap_or("").trim().to_string(),
-        from: addresses(message.from()).into_iter().next().unwrap_or_default(),
+        from: addresses(message.from())
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
         to: addresses(message.to()),
         cc: addresses(message.cc()),
         bcc: addresses(message.bcc()),
@@ -143,7 +148,10 @@ pub fn parse(raw: &[u8]) -> Option<Parsed> {
             .filter(|_| message.html_body_count() > 0)
             .map(|t| t.into_owned()),
         unsubscribe: unsubscribe(&message),
-        list_id: message.list_id().as_text().map(|id| id.trim_matches(['<', '>']).to_string()),
+        list_id: message
+            .list_id()
+            .as_text()
+            .map(|id| id.trim_matches(['<', '>']).to_string()),
         ..Parsed::default()
     };
     // mail-parser converts a lone HTML body to text for body_text and the
@@ -164,15 +172,21 @@ pub fn parse(raw: &[u8]) -> Option<Parsed> {
     }
     for (index, part) in message.attachments().enumerate() {
         let ctype = part.content_type();
-        let mime = ctype.map_or("application/octet-stream".to_string(), |c| {
-            format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream"))
-        })
-        .to_ascii_lowercase();
-        if mime == "text/calendar" || mime == "application/ics" {
-            if let Some(text) = part.text_contents().map(String::from).or_else(|| {
-                String::from_utf8(part.contents().to_vec()).ok()
-            }) {
-                parsed.invite = calendar::parse(&text);
+        let mime = ctype
+            .map_or("application/octet-stream".to_string(), |c| {
+                format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream"))
+            })
+            .to_ascii_lowercase();
+        if (mime == "text/calendar" || mime == "application/ics")
+            && let Some(text) = part
+                .text_contents()
+                .map(String::from)
+                .or_else(|| String::from_utf8(part.contents().to_vec()).ok())
+        {
+            parsed.invite = calendar::parse(&text);
+            // The invitation card stands for it; a named .ics file stays.
+            if parsed.invite.is_some() && part.attachment_name().is_none() {
+                continue;
             }
         }
         if mime == "application/pgp-encrypted" {
@@ -196,7 +210,9 @@ pub fn parse(raw: &[u8]) -> Option<Parsed> {
             name,
             mime,
             size: part.len(),
-            content_id: part.content_id().map(|id| id.trim_matches(['<', '>']).to_string()),
+            content_id: part
+                .content_id()
+                .map(|id| id.trim_matches(['<', '>']).to_string()),
             inline,
         });
     }
@@ -230,9 +246,11 @@ pub fn inline_by_cid(raw: &[u8], cid: &str) -> Option<(String, Vec<u8>)> {
     let cid = cid.trim_matches(['<', '>']);
     message.attachments().find_map(|part| {
         (part.content_id()?.trim_matches(['<', '>']) == cid).then(|| {
-            let mime = part.content_type().map_or("application/octet-stream".into(), |c| {
-                format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream"))
-            });
+            let mime = part
+                .content_type()
+                .map_or("application/octet-stream".into(), |c| {
+                    format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream"))
+                });
             (mime, part.contents().to_vec())
         })
     })

@@ -1,8 +1,8 @@
 //! Leaving a mailing list from its List-Unsubscribe header.
 
+use crate::Result;
 use crate::backend::{http, network, server};
 use crate::model::{Address, Unsubscribe};
-use crate::Result;
 
 /// What unsubscribing takes.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,8 +60,14 @@ mod tests {
     #[test]
     fn a_mailto_gives_its_address_and_subject() {
         assert_eq!(
-            unsubscribe(&Unsubscribe::Mail("mailto:leave@list.org?subject=Remove%20me".into())).unwrap(),
-            How::Mail { to: Address::new(None, "leave@list.org"), subject: "Remove me".into() }
+            unsubscribe(&Unsubscribe::Mail(
+                "mailto:leave@list.org?subject=Remove%20me".into()
+            ))
+            .unwrap(),
+            How::Mail {
+                to: Address::new(None, "leave@list.org"),
+                subject: "Remove me".into()
+            }
         );
     }
 }

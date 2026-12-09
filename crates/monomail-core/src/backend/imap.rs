@@ -12,8 +12,8 @@ use crate::store::{Envelope, FlagChange, Incoming, Op, RemoteMailbox, Store};
 use crate::{Error, ErrorCode, Result};
 use imap::extensions::idle::WaitOutcome;
 use imap::types::Flag;
-use imap_proto::NameAttribute;
 use imap::{ClientBuilder, ConnectionMode};
+use imap_proto::NameAttribute;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -57,7 +57,10 @@ fn imap_error(e: imap::Error) -> Error {
     match e {
         imap::Error::Io(e) => network(e),
         imap::Error::No(no) => server(format!("The mail server said no: {}", no.information)),
-        imap::Error::Bad(bad) => server(format!("The mail server didn't understand: {}", bad.information)),
+        imap::Error::Bad(bad) => server(format!(
+            "The mail server didn't understand: {}",
+            bad.information
+        )),
         e => server(e),
     }
 }
@@ -93,7 +96,9 @@ impl Imap {
             .connect()
             .map_err(imap_error)?;
         let session = match &credential {
-            Credential::Password(password) => client.login(&user, password).map_err(|(e, _)| auth(e))?,
+            Credential::Password(password) => {
+                client.login(&user, password).map_err(|(e, _)| auth(e))?
+            }
             Credential::Bearer(token) => client
                 .authenticate("XOAUTH2", &XOAuth2(crate::oauth::xoauth2(&user, token)))
                 .map_err(|(e, _)| auth(e))?,
@@ -149,7 +154,13 @@ impl Imap {
             .collect())
     }
 
-    fn sync_folder(&mut self, store: &Store, mailbox: MailboxId, folder: &str, first_account_sync: bool) -> Result<Vec<MessageId>> {
+    fn sync_folder(
+        &mut self,
+        store: &Store,
+        mailbox: MailboxId,
+        folder: &str,
+        first_account_sync: bool,
+    ) -> Result<Vec<MessageId>> {
         let account = self.account.id.clone();
         let selected = self.select(folder, false)?;
         let validity = selected.uid_validity.unwrap_or(0);
@@ -201,7 +212,10 @@ impl Imap {
             let fetched = match known.keys().max() {
                 Some(high) => self.session.uid_fetch(format!("{}:*", high + 1), query),
                 None => {
-                    let from = selected.exists.saturating_sub(super::FIRST_SYNC as u32 - 1).max(1);
+                    let from = selected
+                        .exists
+                        .saturating_sub(super::FIRST_SYNC as u32 - 1)
+                        .max(1);
                     self.session.fetch(format!("{from}:*"), query)
                 }
             }
@@ -292,7 +306,9 @@ impl Imap {
             .uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)")
             .map_err(imap_error)?;
         if self.caps.uidplus {
-            self.session.uid_expunge(uid.to_string()).map_err(imap_error)?;
+            self.session
+                .uid_expunge(uid.to_string())
+                .map_err(imap_error)?;
         } else {
             self.session.expunge().map_err(imap_error)?;
         }
@@ -315,15 +331,22 @@ impl Imap {
         if from_folder == to_folder {
             return Ok(());
         }
-        let message_id = store.message(message)?.and_then(|m| m.message_id).or_else(|| {
-            let (raw, _) = store.raw(message).ok()?;
-            crate::mime::parse(&raw)?.message_id
-        });
+        let message_id = store
+            .message(message)?
+            .and_then(|m| m.message_id)
+            .or_else(|| {
+                let (raw, _) = store.raw(message).ok()?;
+                crate::mime::parse(&raw)?.message_id
+            });
         self.select(&from_folder, true)?;
         if self.caps.moves {
-            self.session.uid_mv(uid.to_string(), &to_folder).map_err(imap_error)?;
+            self.session
+                .uid_mv(uid.to_string(), &to_folder)
+                .map_err(imap_error)?;
         } else {
-            self.session.uid_copy(uid.to_string(), &to_folder).map_err(imap_error)?;
+            self.session
+                .uid_copy(uid.to_string(), &to_folder)
+                .map_err(imap_error)?;
             self.expunge(uid)?;
         }
         // Find the copy's new UID, so the message keeps its row.
@@ -360,7 +383,10 @@ impl Imap {
 
 fn auth(e: imap::Error) -> Error {
     match e {
-        imap::Error::No(no) => Error::new(ErrorCode::Auth, format!("The mail server refused the sign-in: {}", no.information)),
+        imap::Error::No(no) => Error::new(
+            ErrorCode::Auth,
+            format!("The mail server refused the sign-in: {}", no.information),
+        ),
         e => imap_error(e),
     }
 }
@@ -432,13 +458,20 @@ pub fn decode_utf7(name: &str) -> String {
             continue;
         }
         let b64 = encoded.replace(',', "/");
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64.trim_end_matches('=')) else {
+        let Ok(bytes) =
+            base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64.trim_end_matches('='))
+        else {
             out.push('&');
             out.push_str(encoded);
             out.push('-');
             continue;
         };
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
         out.push_str(&String::from_utf16_lossy(&units));
     }
     out.push_str(rest);
@@ -456,7 +489,11 @@ pub fn encode_utf7(name: &str) -> String {
         }
         let bytes: Vec<u8> = pending.iter().flat_map(|u| u.to_be_bytes()).collect();
         out.push('&');
-        out.push_str(&base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes).replace('/', ","));
+        out.push_str(
+            &base64::engine::general_purpose::STANDARD_NO_PAD
+                .encode(bytes)
+                .replace('/', ","),
+        );
         out.push('-');
         pending.clear();
     };
@@ -518,11 +555,17 @@ impl Backend for Imap {
         match op {
             Op::Flags { message, set } => self.change_flags(store, *message, set),
             Op::Move { message, to, .. } => self.move_message(store, *message, *to),
-            Op::Label { message, mailbox, add: true } => {
+            Op::Label {
+                message,
+                mailbox,
+                add: true,
+            } => {
                 let (folder, uid) = Imap::locate(store, *message)?;
                 let to = Imap::folder(store, *mailbox)?;
                 self.select(&folder, false)?;
-                self.session.uid_copy(uid.to_string(), &to).map_err(imap_error)
+                self.session
+                    .uid_copy(uid.to_string(), &to)
+                    .map_err(imap_error)
             }
             // A folder holds its own copy, which the copy's own row removes.
             Op::Label { add: false, .. } => Ok(()),
@@ -531,7 +574,11 @@ impl Backend for Imap {
                 self.select(&folder, true)?;
                 self.expunge(uid)
             }
-            Op::Append { mailbox, raw_from_outbox, draft } => {
+            Op::Append {
+                mailbox,
+                raw_from_outbox,
+                draft,
+            } => {
                 let raw = match (raw_from_outbox, draft) {
                     (Some(out), _) => store.outgoing(*out)?.raw,
                     _ => return Ok(()),
@@ -545,10 +592,14 @@ impl Backend for Imap {
                 append.finish().map_err(imap_error)?;
                 Ok(())
             }
-            Op::CreateMailbox { name } => self.session.create(encode_utf7(name)).map_err(imap_error),
+            Op::CreateMailbox { name } => {
+                self.session.create(encode_utf7(name)).map_err(imap_error)
+            }
             Op::RenameMailbox { mailbox, name } => {
                 let from = Imap::folder(store, *mailbox)?;
-                self.session.rename(from, encode_utf7(name)).map_err(imap_error)
+                self.session
+                    .rename(from, encode_utf7(name))
+                    .map_err(imap_error)
             }
             Op::DeleteMailbox { mailbox } => {
                 let folder = Imap::folder(store, *mailbox)?;
@@ -559,18 +610,28 @@ impl Backend for Imap {
 
     fn send(&mut self, _: &Store, raw: &[u8], envelope: &Envelope) -> Result<Filed> {
         // Gmail and Outlook file what goes out through their SMTP in Sent.
-        let files = matches!(self.smtp.host.as_str(), "smtp.gmail.com" | "smtp.office365.com");
+        let files = matches!(
+            self.smtp.host.as_str(),
+            "smtp.gmail.com" | "smtp.office365.com"
+        );
         smtp::send(&self.smtp, &self.user, &self.credential, raw, envelope)?;
         Ok(if files { Filed::ByServer } else { Filed::No })
     }
 
     fn wait(&mut self, timeout: Duration) -> Result<bool> {
         if !self.caps.idle {
-            #[expect(clippy::disallowed_methods, reason = "a server without IDLE is polled, on the sync's own thread")]
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a server without IDLE is polled, on the sync's own thread"
+            )]
             std::thread::sleep(timeout.min(Duration::from_secs(120)));
             return Ok(false);
         }
-        if self.selected.as_ref().is_none_or(|(f, _)| !f.eq_ignore_ascii_case("INBOX")) {
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|(f, _)| !f.eq_ignore_ascii_case("INBOX"))
+        {
             self.select("INBOX", false)?;
         }
         // Servers drop an IDLE after 30 minutes; RFC 2177 says renew before.
@@ -607,7 +668,10 @@ mod tests {
     #[test]
     fn roles_come_from_special_use_then_names() {
         assert_eq!(role_of("INBOX", "INBOX", &[]), Role::Inbox);
-        assert_eq!(role_of("[Gmail]/Sent Mail", "Sent Mail", &[NameAttribute::Sent]), Role::Sent);
+        assert_eq!(
+            role_of("[Gmail]/Sent Mail", "Sent Mail", &[NameAttribute::Sent]),
+            Role::Sent
+        );
         assert_eq!(role_of("Deleted Items", "Deleted Items", &[]), Role::Trash);
         assert_eq!(role_of("Receipts", "Receipts", &[]), Role::Custom);
     }

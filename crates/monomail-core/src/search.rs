@@ -148,8 +148,12 @@ pub fn parse(text: &str, now: i64) -> Query {
                 q.label = Some(value);
                 true
             }
-            "after" | "since" | "newer" => parse_date(&value, now).map(|d| q.after = Some(d)).is_some(),
-            "before" | "older" => parse_date(&value, now).map(|d| q.before = Some(d)).is_some(),
+            "after" | "since" | "newer" => {
+                parse_date(&value, now).map(|d| q.after = Some(d)).is_some()
+            }
+            "before" | "older" => parse_date(&value, now)
+                .map(|d| q.before = Some(d))
+                .is_some(),
             "larger" | "size" => parse_size(&value).map(|s| q.larger = Some(s)).is_some(),
             "smaller" => parse_size(&value).map(|s| q.smaller = Some(s)).is_some(),
             "account" => {
@@ -193,7 +197,10 @@ mod tests {
 
     #[test]
     fn keys_values_and_words_are_read() {
-        let q = parse(r#"from:ann subject:"q3 plan" has:attachment is:unread after:2026-01-02 larger:2M budget "two words" nope:x"#, 0);
+        let q = parse(
+            r#"from:ann subject:"q3 plan" has:attachment is:unread after:2026-01-02 larger:2M budget "two words" nope:x"#,
+            0,
+        );
         assert_eq!(q.from, ["ann"]);
         assert_eq!(q.subject, ["q3 plan"]);
         assert!(q.has_attachment);
@@ -201,7 +208,10 @@ mod tests {
         assert_eq!(q.after, Some(1_767_312_000));
         assert_eq!(q.larger, Some(2 << 20));
         assert_eq!(q.words, ["budget", "two words", "nope:x"]);
-        assert_eq!(fts(&q.words).unwrap(), "\"budget\"* AND \"two words\" AND \"nope:x\"*");
+        assert_eq!(
+            fts(&q.words).unwrap(),
+            "\"budget\"* AND \"two words\" AND \"nope:x\"*"
+        );
     }
 
     #[test]

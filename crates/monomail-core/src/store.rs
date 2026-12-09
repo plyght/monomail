@@ -142,9 +142,13 @@ pub struct Incoming {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum View {
-    Mailbox { id: MailboxId },
+    Mailbox {
+        id: MailboxId,
+    },
     /// Every account's mailbox with this role: the unified Inbox, Sent…
-    Role { role: Role },
+    Role {
+        role: Role,
+    },
     /// Flagged anywhere but the Trash and Junk.
     Starred,
     Snoozed,
@@ -166,16 +170,40 @@ pub struct List {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
-    Flags { message: MessageId, set: FlagChange },
-    Move { message: MessageId, from: MailboxId, to: MailboxId },
-    Label { message: MessageId, mailbox: MailboxId, add: bool },
+    Flags {
+        message: MessageId,
+        set: FlagChange,
+    },
+    Move {
+        message: MessageId,
+        from: MailboxId,
+        to: MailboxId,
+    },
+    Label {
+        message: MessageId,
+        mailbox: MailboxId,
+        add: bool,
+    },
     /// Gone for good, from the Trash.
-    Destroy { message: MessageId },
+    Destroy {
+        message: MessageId,
+    },
     /// Saves a message in a mailbox, such as a sent copy or a draft.
-    Append { mailbox: MailboxId, raw_from_outbox: Option<i64>, draft: Option<i64> },
-    CreateMailbox { name: String },
-    RenameMailbox { mailbox: MailboxId, name: String },
-    DeleteMailbox { mailbox: MailboxId },
+    Append {
+        mailbox: MailboxId,
+        raw_from_outbox: Option<i64>,
+        draft: Option<i64>,
+    },
+    CreateMailbox {
+        name: String,
+    },
+    RenameMailbox {
+        mailbox: MailboxId,
+        name: String,
+    },
+    DeleteMailbox {
+        mailbox: MailboxId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,7 +311,8 @@ const SUMMARY_COLUMNS: &str = "m.id, m.account, m.thread, m.subject, m.from_name
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::new(crate::ErrorCode::Store, e.to_string()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| Error::new(crate::ErrorCode::Store, e.to_string()))?;
         }
         Store::setup(Connection::open(path)?)
     }
@@ -320,7 +349,11 @@ impl Store {
 
     /// Makes the account's mailboxes these, keeping the rows of the ones that
     /// stay so their messages stay put. Returns them with their ids.
-    pub fn set_mailboxes(&self, account: &AccountId, remote: &[RemoteMailbox]) -> Result<Vec<Mailbox>> {
+    pub fn set_mailboxes(
+        &self,
+        account: &AccountId,
+        remote: &[RemoteMailbox],
+    ) -> Result<Vec<Mailbox>> {
         for m in remote {
             self.conn.execute(
                 "INSERT INTO mailboxes (account, remote, name, path, role, is_label, color)
@@ -328,27 +361,44 @@ impl Store {
                  ON CONFLICT(account, remote) DO UPDATE SET
                    name = excluded.name, path = excluded.path, role = excluded.role,
                    is_label = excluded.is_label, color = excluded.color",
-                params![account.0, m.remote, m.name, m.path, role_name(m.role), m.is_label, m.color],
+                params![
+                    account.0,
+                    m.remote,
+                    m.name,
+                    m.path,
+                    role_name(m.role),
+                    m.is_label,
+                    m.color
+                ],
             )?;
         }
         let existing = self.mailboxes(Some(account))?;
-        for gone in existing.iter().filter(|m| !remote.iter().any(|r| r.remote == m.remote)) {
+        for gone in existing
+            .iter()
+            .filter(|m| !remote.iter().any(|r| r.remote == m.remote))
+        {
             self.forget_mailbox(gone.id)?;
         }
         self.mailboxes(Some(account))
     }
 
     fn forget_mailbox(&self, mailbox: MailboxId) -> Result<()> {
-        self.conn.execute("DELETE FROM memberships WHERE mailbox = ?1", [mailbox])?;
-        self.conn.execute("DELETE FROM mailboxes WHERE id = ?1", [mailbox])?;
+        self.conn
+            .execute("DELETE FROM memberships WHERE mailbox = ?1", [mailbox])?;
+        self.conn
+            .execute("DELETE FROM mailboxes WHERE id = ?1", [mailbox])?;
         self.drop_orphans()
     }
 
     /// Messages in no mailbox are gone from the server.
     fn drop_orphans(&self) -> Result<()> {
         let orphans = "SELECT id FROM messages WHERE id NOT IN (SELECT message FROM memberships)";
-        self.conn.execute(&format!("DELETE FROM search WHERE rowid IN ({orphans})"), [])?;
-        self.conn.execute(&format!("DELETE FROM messages WHERE id IN ({orphans})"), [])?;
+        self.conn.execute(
+            &format!("DELETE FROM search WHERE rowid IN ({orphans})"),
+            [],
+        )?;
+        self.conn
+            .execute(&format!("DELETE FROM messages WHERE id IN ({orphans})"), [])?;
         Ok(())
     }
 
@@ -388,7 +438,9 @@ impl Store {
     pub fn mailbox(&self, id: MailboxId) -> Result<Mailbox> {
         let account: String = self
             .conn
-            .query_row("SELECT account FROM mailboxes WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT account FROM mailboxes WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
             .optional()?
             .ok_or_else(|| Error::not_found(format!("no mailbox {id}")))?;
         self.mailboxes(Some(&AccountId(account)))?
@@ -399,10 +451,17 @@ impl Store {
 
     /// The account's mailbox with `role`, if it has one.
     pub fn mailbox_with_role(&self, account: &AccountId, role: Role) -> Result<Option<Mailbox>> {
-        Ok(self.mailboxes(Some(account))?.into_iter().find(|m| m.role == role))
+        Ok(self
+            .mailboxes(Some(account))?
+            .into_iter()
+            .find(|m| m.role == role))
     }
 
-    pub fn mailbox_by_remote(&self, account: &AccountId, remote: &str) -> Result<Option<MailboxId>> {
+    pub fn mailbox_by_remote(
+        &self,
+        account: &AccountId,
+        remote: &str,
+    ) -> Result<Option<MailboxId>> {
         Ok(self
             .conn
             .query_row(
@@ -415,11 +474,17 @@ impl Store {
 
     /// What a backend remembers between syncs of a mailbox, or of the account
     /// under the mailbox id 0.
-    pub fn sync_state(&self, account: &AccountId, mailbox: Option<MailboxId>) -> Result<Option<String>> {
+    pub fn sync_state(
+        &self,
+        account: &AccountId,
+        mailbox: Option<MailboxId>,
+    ) -> Result<Option<String>> {
         match mailbox {
             Some(id) => Ok(self
                 .conn
-                .query_row("SELECT state FROM mailboxes WHERE id = ?1", [id], |r| r.get(0))
+                .query_row("SELECT state FROM mailboxes WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
                 .optional()?
                 .flatten()),
             None => Ok(self.account_state(account)),
@@ -439,10 +504,18 @@ impl Store {
             .and_then(|key| key.strip_prefix("state:").map(String::from))
     }
 
-    pub fn set_sync_state(&self, account: &AccountId, mailbox: Option<MailboxId>, state: &str) -> Result<()> {
+    pub fn set_sync_state(
+        &self,
+        account: &AccountId,
+        mailbox: Option<MailboxId>,
+        state: &str,
+    ) -> Result<()> {
         match mailbox {
             Some(id) => {
-                self.conn.execute("UPDATE mailboxes SET state = ?2 WHERE id = ?1", params![id, state])?;
+                self.conn.execute(
+                    "UPDATE mailboxes SET state = ?2 WHERE id = ?1",
+                    params![id, state],
+                )?;
             }
             None => {
                 self.conn.execute(
@@ -501,13 +574,22 @@ impl Store {
             reply_to: parsed.reply_to.clone(),
         })
         .unwrap_or_default();
-        let date = if parsed.date > 0 { parsed.date } else { incoming.received.unwrap_or(0) };
+        let date = if parsed.date > 0 {
+            parsed.date
+        } else {
+            incoming.received.unwrap_or(0)
+        };
         let snippet = if incoming.complete {
             parsed.snippet()
         } else {
             incoming.preview.clone().unwrap_or_default()
         };
-        let names: Vec<&str> = parsed.attachments.iter().filter(|a| !a.inline).map(|a| a.name.as_str()).collect();
+        let names: Vec<&str> = parsed
+            .attachments
+            .iter()
+            .filter(|a| !a.inline)
+            .map(|a| a.name.as_str())
+            .collect();
         self.conn.execute(
             "INSERT INTO messages (account, remote, thread, message_id, subject, from_name, from_email,
                recipients, date, snippet, seen, flagged, answered, forwarded, draft,
@@ -539,7 +621,10 @@ impl Store {
         )?;
         let id = self.conn.last_insert_rowid();
         self.index(id, &parsed, incoming.complete)?;
-        for person in std::iter::once(&parsed.from).chain(&parsed.to).chain(&parsed.cc) {
+        for person in std::iter::once(&parsed.from)
+            .chain(&parsed.to)
+            .chain(&parsed.cc)
+        {
             self.learn(person, date, false)?;
         }
         Ok(id)
@@ -562,7 +647,8 @@ impl Store {
             String::new()
         };
         let names: Vec<&str> = parsed.attachments.iter().map(|a| a.name.as_str()).collect();
-        self.conn.execute("DELETE FROM search WHERE rowid = ?1", [id])?;
+        self.conn
+            .execute("DELETE FROM search WHERE rowid = ?1", [id])?;
         self.conn.execute(
             "INSERT INTO search (rowid, subject, people, body, attachments) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, parsed.subject, people.join(" "), body, names.join(" ")],
@@ -572,7 +658,12 @@ impl Store {
 
     /// The conversation a message belongs to: the server's, or the one any
     /// message it replies to or is replied to by is in.
-    fn thread_for(&self, account: &AccountId, parsed: &Parsed, server: Option<&str>) -> Result<ThreadId> {
+    fn thread_for(
+        &self,
+        account: &AccountId,
+        parsed: &Parsed,
+        server: Option<&str>,
+    ) -> Result<ThreadId> {
         let mut keys: Vec<String> = Vec::new();
         if let Some(server) = server {
             keys.push(format!("server:{server}"));
@@ -600,14 +691,22 @@ impl Store {
             Some(&first) => {
                 // A message that joins two conversations merges them.
                 for &other in &found[1..] {
-                    self.conn.execute("UPDATE messages SET thread = ?1 WHERE thread = ?2", params![first, other])?;
-                    self.conn.execute("UPDATE thread_keys SET thread = ?1 WHERE thread = ?2", params![first, other])?;
-                    self.conn.execute("DELETE FROM threads WHERE id = ?1", [other])?;
+                    self.conn.execute(
+                        "UPDATE messages SET thread = ?1 WHERE thread = ?2",
+                        params![first, other],
+                    )?;
+                    self.conn.execute(
+                        "UPDATE thread_keys SET thread = ?1 WHERE thread = ?2",
+                        params![first, other],
+                    )?;
+                    self.conn
+                        .execute("DELETE FROM threads WHERE id = ?1", [other])?;
                 }
                 first
             }
             None => {
-                self.conn.execute("INSERT INTO threads (account) VALUES (?1)", [&account.0])?;
+                self.conn
+                    .execute("INSERT INTO threads (account) VALUES (?1)", [&account.0])?;
                 self.conn.last_insert_rowid()
             }
         };
@@ -665,11 +764,23 @@ impl Store {
     /// Fills in a message's body once it's fetched.
     pub fn set_raw(&self, id: MessageId, raw: &[u8]) -> Result<()> {
         let parsed = mime::parse(raw).unwrap_or_default();
-        let names: Vec<&str> = parsed.attachments.iter().filter(|a| !a.inline).map(|a| a.name.as_str()).collect();
+        let names: Vec<&str> = parsed
+            .attachments
+            .iter()
+            .filter(|a| !a.inline)
+            .map(|a| a.name.as_str())
+            .collect();
         self.conn.execute(
             "UPDATE messages SET raw = ?2, complete = 1, snippet = ?3, has_attachments = ?4,
                attachment_names = ?5, size = MAX(size, ?6) WHERE id = ?1",
-            params![id, raw, parsed.snippet(), parsed.has_attachments(), names.join(" "), raw.len() as i64],
+            params![
+                id,
+                raw,
+                parsed.snippet(),
+                parsed.has_attachments(),
+                names.join(" "),
+                raw.len() as i64
+            ],
         )?;
         self.index(id, &parsed, true)
     }
@@ -678,7 +789,12 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT raw, complete FROM messages WHERE id = ?1",
             [id],
-            |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?.unwrap_or_default(), r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Option<Vec<u8>>>(0)?.unwrap_or_default(),
+                    r.get(1)?,
+                ))
+            },
         )?)
     }
 
@@ -704,7 +820,9 @@ impl Store {
 
     /// The mailboxes a message is in, with its UID in each.
     pub fn memberships(&self, id: MessageId) -> Result<Vec<(MailboxId, Option<u32>)>> {
-        let mut stmt = self.conn.prepare("SELECT mailbox, uid FROM memberships WHERE message = ?1")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT mailbox, uid FROM memberships WHERE message = ?1")?;
         Ok(stmt
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
@@ -736,7 +854,9 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare("SELECT message FROM memberships WHERE mailbox = ?1 AND uid IS NULL")?;
-        Ok(stmt.query_map([mailbox], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        Ok(stmt
+            .query_map([mailbox], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn add_to(&self, id: MessageId, mailbox: MailboxId, uid: Option<u32>) -> Result<()> {
@@ -758,43 +878,63 @@ impl Store {
 
     /// Gone everywhere.
     pub fn forget(&self, id: MessageId) -> Result<()> {
-        self.conn.execute("DELETE FROM memberships WHERE message = ?1", [id])?;
+        self.conn
+            .execute("DELETE FROM memberships WHERE message = ?1", [id])?;
         self.drop_orphans()
     }
 
     /// Moves a message's IMAP copy to another folder under a new id, keeping
     /// its row so the window's selection holds.
     pub fn rename_remote(&self, id: MessageId, remote: &str) -> Result<()> {
-        self.conn.execute("UPDATE messages SET remote = ?2 WHERE id = ?1", params![id, remote])?;
+        self.conn.execute(
+            "UPDATE messages SET remote = ?2 WHERE id = ?1",
+            params![id, remote],
+        )?;
         Ok(())
     }
 
     pub fn snooze(&self, id: MessageId, until: Option<i64>) -> Result<()> {
-        self.conn.execute("UPDATE messages SET snoozed_until = ?2 WHERE id = ?1", params![id, until])?;
+        self.conn.execute(
+            "UPDATE messages SET snoozed_until = ?2 WHERE id = ?1",
+            params![id, until],
+        )?;
         Ok(())
     }
 
     /// Snoozes that came due, for the inbox to show them again as new.
     pub fn wake_snoozed(&self, now: i64) -> Result<Vec<MessageId>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM messages WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1")?;
-        let due: Vec<MessageId> = stmt.query_map([now], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM messages WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1",
+        )?;
+        let due: Vec<MessageId> = stmt
+            .query_map([now], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         for id in &due {
-            self.conn.execute("UPDATE messages SET snoozed_until = NULL, seen = 0 WHERE id = ?1", [id])?;
+            self.conn.execute(
+                "UPDATE messages SET snoozed_until = NULL, seen = 0 WHERE id = ?1",
+                [id],
+            )?;
         }
         Ok(due)
     }
 
     pub fn thread_of(&self, id: MessageId) -> Result<ThreadId> {
-        Ok(self.conn.query_row("SELECT thread FROM messages WHERE id = ?1", [id], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT thread FROM messages WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?)
     }
 
     pub fn set_muted(&self, thread: ThreadId, muted: bool) -> Result<()> {
         if muted {
-            self.conn.execute("INSERT OR IGNORE INTO muted_threads (thread) VALUES (?1)", [thread])?;
+            self.conn.execute(
+                "INSERT OR IGNORE INTO muted_threads (thread) VALUES (?1)",
+                [thread],
+            )?;
         } else {
-            self.conn.execute("DELETE FROM muted_threads WHERE thread = ?1", [thread])?;
+            self.conn
+                .execute("DELETE FROM muted_threads WHERE thread = ?1", [thread])?;
         }
         Ok(())
     }
@@ -802,19 +942,28 @@ impl Store {
     pub fn is_muted(&self, thread: ThreadId) -> Result<bool> {
         Ok(self
             .conn
-            .query_row("SELECT 1 FROM muted_threads WHERE thread = ?1", [thread], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM muted_threads WHERE thread = ?1",
+                [thread],
+                |_| Ok(()),
+            )
             .optional()?
             .is_some())
     }
 
     pub fn list_id(&self, id: MessageId) -> Result<Option<String>> {
-        Ok(self.conn.query_row("SELECT list_id FROM messages WHERE id = ?1", [id], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT list_id FROM messages WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?)
     }
 
     // Reading
 
     fn summary(&self, r: &Row) -> rusqlite::Result<Summary> {
-        let recipients: Recipients = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default();
+        let recipients: Recipients =
+            serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default();
         Ok(Summary {
             id: r.get(0)?,
             account: AccountId(r.get(1)?),
@@ -888,7 +1037,9 @@ impl Store {
             Some(View::Mailbox { id }) => {
                 prefer = Some(*id);
                 let p = bind(Value::Integer(*id), &mut values);
-                wheres.push(format!("m.id IN (SELECT message FROM memberships WHERE mailbox = {p})"));
+                wheres.push(format!(
+                    "m.id IN (SELECT message FROM memberships WHERE mailbox = {p})"
+                ));
                 if self.mailbox(*id).is_ok_and(|b| b.role == Role::Inbox) {
                     wheres.push(not_snoozed.clone());
                 }
@@ -915,25 +1066,38 @@ impl Store {
         let q = &list.query;
         if let Some(text) = search::fts(&q.words) {
             let p = bind(Value::Text(text), &mut values);
-            wheres.push(format!("m.id IN (SELECT rowid FROM search WHERE search MATCH {p})"));
+            wheres.push(format!(
+                "m.id IN (SELECT rowid FROM search WHERE search MATCH {p})"
+            ));
         }
         for from in &q.from {
-            let p = bind(Value::Text(format!("%{}%", from.to_lowercase())), &mut values);
-            wheres.push(format!("(lower(m.from_email) LIKE {p} OR lower(COALESCE(m.from_name, '')) LIKE {p})"));
+            let p = bind(
+                Value::Text(format!("%{}%", from.to_lowercase())),
+                &mut values,
+            );
+            wheres.push(format!(
+                "(lower(m.from_email) LIKE {p} OR lower(COALESCE(m.from_name, '')) LIKE {p})"
+            ));
         }
         for to in &q.to {
             let p = bind(Value::Text(format!("%{}%", to.to_lowercase())), &mut values);
             wheres.push(format!("lower(m.recipients) LIKE {p}"));
         }
         for subject in &q.subject {
-            let p = bind(Value::Text(format!("%{}%", subject.to_lowercase())), &mut values);
+            let p = bind(
+                Value::Text(format!("%{}%", subject.to_lowercase())),
+                &mut values,
+            );
             wheres.push(format!("lower(m.subject) LIKE {p}"));
         }
         if q.has_attachment {
             wheres.push("m.has_attachments = 1".into());
         }
         if let Some(name) = &q.filename {
-            let p = bind(Value::Text(format!("%{}%", name.to_lowercase())), &mut values);
+            let p = bind(
+                Value::Text(format!("%{}%", name.to_lowercase())),
+                &mut values,
+            );
             wheres.push(format!("lower(m.attachment_names) LIKE {p}"));
         }
         if let Some(unread) = q.unread {
@@ -970,7 +1134,11 @@ impl Store {
                 }
             }
         }
-        let filter = if wheres.is_empty() { "1".to_string() } else { wheres.join(" AND ") };
+        let filter = if wheres.is_empty() {
+            "1".to_string()
+        } else {
+            wheres.join(" AND ")
+        };
         let limit = if list.limit == 0 { 200 } else { list.limit };
         let sql = if list.threaded {
             format!(
@@ -1038,8 +1206,13 @@ impl Store {
         if !complete {
             return Ok(None);
         }
-        let parsed = mime::parse(&raw).unwrap_or_default();
-        Ok(Some(Message {
+        Ok(Some(Store::message_from(summary, &raw)))
+    }
+
+    /// A message read from `raw`, as given, such as decrypted.
+    pub fn message_from(summary: Summary, raw: &[u8]) -> Message {
+        let parsed = mime::parse(raw).unwrap_or_default();
+        Message {
             summary,
             cc: parsed.cc,
             bcc: parsed.bcc,
@@ -1053,7 +1226,7 @@ impl Store {
             unsubscribe: parsed.unsubscribe,
             security: parsed.security,
             invite: parsed.invite,
-        }))
+        }
     }
 
     /// Messages whose bodies haven't arrived, newest first, for the sync to
@@ -1070,15 +1243,21 @@ impl Store {
     /// Forgets an account's mail.
     pub fn forget_account(&self, account: &AccountId) -> Result<()> {
         for table in ["pending", "outbox", "drafts"] {
-            self.conn.execute(&format!("DELETE FROM {table} WHERE account = ?1"), [&account.0])?;
+            self.conn.execute(
+                &format!("DELETE FROM {table} WHERE account = ?1"),
+                [&account.0],
+            )?;
         }
         self.conn.execute(
             "DELETE FROM memberships WHERE mailbox IN (SELECT id FROM mailboxes WHERE account = ?1)",
             [&account.0],
         )?;
-        self.conn.execute("DELETE FROM mailboxes WHERE account = ?1", [&account.0])?;
-        self.conn.execute("DELETE FROM thread_keys WHERE account = ?1", [&account.0])?;
-        self.conn.execute("DELETE FROM threads WHERE account = ?1", [&account.0])?;
+        self.conn
+            .execute("DELETE FROM mailboxes WHERE account = ?1", [&account.0])?;
+        self.conn
+            .execute("DELETE FROM thread_keys WHERE account = ?1", [&account.0])?;
+        self.conn
+            .execute("DELETE FROM threads WHERE account = ?1", [&account.0])?;
         self.drop_orphans()
     }
 
@@ -1122,7 +1301,8 @@ impl Store {
     }
 
     pub fn done(&self, pending: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM pending WHERE id = ?1", [pending])?;
+        self.conn
+            .execute("DELETE FROM pending WHERE id = ?1", [pending])?;
         Ok(())
     }
 
@@ -1136,7 +1316,10 @@ impl Store {
 
     /// Drops a queued change that hasn't gone out, for Undo.
     pub fn unqueue(&self, pending: i64) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM pending WHERE id = ?1", [pending])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM pending WHERE id = ?1", [pending])?
+            > 0)
     }
 
     // The outbox
@@ -1223,14 +1406,15 @@ impl Store {
     /// Takes a message out of the outbox, for Undo Send or once it's sent.
     /// False when it's already on its way.
     pub fn unsend(&self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM outbox WHERE id = ?1 AND state != 'sending'", [id])?
-            == 1)
+        Ok(self.conn.execute(
+            "DELETE FROM outbox WHERE id = ?1 AND state != 'sending'",
+            [id],
+        )? == 1)
     }
 
     pub fn sent(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        self.conn
+            .execute("DELETE FROM outbox WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -1239,10 +1423,14 @@ impl Store {
     pub fn save_draft(&self, id: Option<i64>, account: &AccountId, body: &str) -> Result<i64> {
         let now = crate::now();
         match id {
-            Some(id) if self.conn.execute(
-                "UPDATE drafts SET account = ?2, body = ?3, updated = ?4 WHERE id = ?1",
-                params![id, account.0, body, now],
-            )? == 1 => Ok(id),
+            Some(id)
+                if self.conn.execute(
+                    "UPDATE drafts SET account = ?2, body = ?3, updated = ?4 WHERE id = ?1",
+                    params![id, account.0, body, now],
+                )? == 1 =>
+            {
+                Ok(id)
+            }
             _ => {
                 self.conn.execute(
                     "INSERT INTO drafts (account, body, updated) VALUES (?1, ?2, ?3)",
@@ -1258,7 +1446,9 @@ impl Store {
             .conn
             .prepare("SELECT id, account, body, updated FROM drafts ORDER BY updated DESC")?;
         Ok(stmt
-            .query_map([], |r| Ok((r.get(0)?, AccountId(r.get(1)?), r.get(2)?, r.get(3)?)))?
+            .query_map([], |r| {
+                Ok((r.get(0)?, AccountId(r.get(1)?), r.get(2)?, r.get(3)?))
+            })?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1271,7 +1461,8 @@ impl Store {
     }
 
     pub fn discard_draft(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
+        self.conn
+            .execute("DELETE FROM drafts WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -1279,7 +1470,10 @@ impl Store {
 
     /// Remembers someone, counting a use when the user wrote to them.
     pub fn learn(&self, person: &Address, when: i64, wrote: bool) -> Result<()> {
-        if person.email.is_empty() || person.email.contains("noreply") || person.email.contains("no-reply") {
+        if person.email.is_empty()
+            || person.email.contains("noreply")
+            || person.email.contains("no-reply")
+        {
             return Ok(());
         }
         self.conn.execute(
@@ -1318,9 +1512,13 @@ impl Store {
 
     pub fn trust_sender(&self, email: &str, trusted: bool) -> Result<()> {
         if trusted {
-            self.conn.execute("INSERT OR IGNORE INTO trusted_senders (email) VALUES (?1)", [email])?;
+            self.conn.execute(
+                "INSERT OR IGNORE INTO trusted_senders (email) VALUES (?1)",
+                [email],
+            )?;
         } else {
-            self.conn.execute("DELETE FROM trusted_senders WHERE email = ?1", [email])?;
+            self.conn
+                .execute("DELETE FROM trusted_senders WHERE email = ?1", [email])?;
         }
         Ok(())
     }
@@ -1328,7 +1526,11 @@ impl Store {
     pub fn trusts(&self, email: &str) -> Result<bool> {
         Ok(self
             .conn
-            .query_row("SELECT 1 FROM trusted_senders WHERE email = ?1", [email], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM trusted_senders WHERE email = ?1",
+                [email],
+                |_| Ok(()),
+            )
             .optional()?
             .is_some())
     }
@@ -1352,12 +1554,21 @@ impl Store {
 pub(crate) mod tests {
     use super::*;
 
-    pub fn raw(id: &str, subject: &str, from: &str, date: &str, reply_to: Option<&str>, body: &str) -> Vec<u8> {
+    pub fn raw(
+        id: &str,
+        subject: &str,
+        from: &str,
+        date: &str,
+        reply_to: Option<&str>,
+        body: &str,
+    ) -> Vec<u8> {
         let mut out = format!(
             "From: {from}\r\nTo: me@example.org\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <{id}>\r\n"
         );
         if let Some(parent) = reply_to {
-            out.push_str(&format!("In-Reply-To: <{parent}>\r\nReferences: <{parent}>\r\n"));
+            out.push_str(&format!(
+                "In-Reply-To: <{parent}>\r\nReferences: <{parent}>\r\n"
+            ));
         }
         out.push_str(&format!("\r\n{body}\r\n"));
         out.into_bytes()
@@ -1374,17 +1585,22 @@ pub(crate) mod tests {
     }
 
     pub fn boxes() -> Vec<RemoteMailbox> {
-        [("INBOX", Role::Inbox), ("Sent", Role::Sent), ("Trash", Role::Trash), ("Receipts", Role::Custom)]
-            .into_iter()
-            .map(|(name, role)| RemoteMailbox {
-                remote: name.into(),
-                name: name.into(),
-                path: name.into(),
-                role,
-                is_label: false,
-                color: None,
-            })
-            .collect()
+        [
+            ("INBOX", Role::Inbox),
+            ("Sent", Role::Sent),
+            ("Trash", Role::Trash),
+            ("Receipts", Role::Custom),
+        ]
+        .into_iter()
+        .map(|(name, role)| RemoteMailbox {
+            remote: name.into(),
+            name: name.into(),
+            path: name.into(),
+            role,
+            is_label: false,
+            color: None,
+        })
+        .collect()
     }
 
     #[test]
@@ -1394,17 +1610,66 @@ pub(crate) mod tests {
         let boxes = store.set_mailboxes(&a, &boxes()).unwrap();
         let inbox = boxes[0].id;
         let first = store
-            .upsert(&a, &incoming("1", raw("m1@x", "Plan", "Ann <ann@x.org>", "Mon, 1 Dec 2026 10:00:00 +0000", None, "first"), inbox))
+            .upsert(
+                &a,
+                &incoming(
+                    "1",
+                    raw(
+                        "m1@x",
+                        "Plan",
+                        "Ann <ann@x.org>",
+                        "Mon, 1 Dec 2026 10:00:00 +0000",
+                        None,
+                        "first",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
         let reply = store
-            .upsert(&a, &incoming("2", raw("m2@x", "Re: Plan", "Bob <bob@y.org>", "Mon, 1 Dec 2026 11:00:00 +0000", Some("m1@x"), "second"), inbox))
+            .upsert(
+                &a,
+                &incoming(
+                    "2",
+                    raw(
+                        "m2@x",
+                        "Re: Plan",
+                        "Bob <bob@y.org>",
+                        "Mon, 1 Dec 2026 11:00:00 +0000",
+                        Some("m1@x"),
+                        "second",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
         store
-            .upsert(&a, &incoming("33", raw("m3@x", "Other", "Cy <cy@z.org>", "Mon, 1 Dec 2026 09:00:00 +0000", None, "third budget"), inbox))
+            .upsert(
+                &a,
+                &incoming(
+                    "33",
+                    raw(
+                        "m3@x",
+                        "Other",
+                        "Cy <cy@z.org>",
+                        "Mon, 1 Dec 2026 09:00:00 +0000",
+                        None,
+                        "third budget",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
-        assert_eq!(store.thread_of(first).unwrap(), store.thread_of(reply).unwrap());
+        assert_eq!(
+            store.thread_of(first).unwrap(),
+            store.thread_of(reply).unwrap()
+        );
         let threads = store
-            .list(&List { view: Some(View::Mailbox { id: inbox }), threaded: true, ..List::default() })
+            .list(&List {
+                view: Some(View::Mailbox { id: inbox }),
+                threaded: true,
+                ..List::default()
+            })
             .unwrap();
         assert_eq!(threads.len(), 2);
         assert_eq!(threads[0].id, reply);
@@ -1412,11 +1677,19 @@ pub(crate) mod tests {
         assert!(!threads[0].flags.seen);
         assert_eq!(store.mailbox(inbox).unwrap().unread, 3);
         let found = store
-            .list(&List { query: search::parse("budg", 0), ..List::default() })
+            .list(&List {
+                query: search::parse("budg", 0),
+                ..List::default()
+            })
             .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].subject, "Other");
-        let from = store.list(&List { query: search::parse("from:bob", 0), ..List::default() }).unwrap();
+        let from = store
+            .list(&List {
+                query: search::parse("from:bob", 0),
+                ..List::default()
+            })
+            .unwrap();
         assert_eq!(from[0].id, reply);
         assert_eq!(store.contacts("an", 5).unwrap()[0].email, "ann@x.org");
     }
@@ -1427,13 +1700,47 @@ pub(crate) mod tests {
         let a = AccountId("a".into());
         let inbox = store.set_mailboxes(&a, &boxes()).unwrap()[0].id;
         let reply = store
-            .upsert(&a, &incoming("2", raw("m2@x", "Re: Plan", "b@y.org", "Mon, 1 Dec 2026 11:00:00 +0000", Some("m1@x"), "r"), inbox))
+            .upsert(
+                &a,
+                &incoming(
+                    "2",
+                    raw(
+                        "m2@x",
+                        "Re: Plan",
+                        "b@y.org",
+                        "Mon, 1 Dec 2026 11:00:00 +0000",
+                        Some("m1@x"),
+                        "r",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
         let first = store
-            .upsert(&a, &incoming("1", raw("m1@x", "Plan", "a@x.org", "Mon, 1 Dec 2026 10:00:00 +0000", None, "f"), inbox))
+            .upsert(
+                &a,
+                &incoming(
+                    "1",
+                    raw(
+                        "m1@x",
+                        "Plan",
+                        "a@x.org",
+                        "Mon, 1 Dec 2026 10:00:00 +0000",
+                        None,
+                        "f",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
-        assert_eq!(store.thread_of(first).unwrap(), store.thread_of(reply).unwrap());
-        assert_eq!(store.thread(store.thread_of(first).unwrap()).unwrap().len(), 2);
+        assert_eq!(
+            store.thread_of(first).unwrap(),
+            store.thread_of(reply).unwrap()
+        );
+        assert_eq!(
+            store.thread(store.thread_of(first).unwrap()).unwrap().len(),
+            2
+        );
     }
 
     #[test]
@@ -1441,17 +1748,76 @@ pub(crate) mod tests {
         let store = Store::memory().unwrap();
         let a = AccountId("a".into());
         let boxes = store.set_mailboxes(&a, &boxes()).unwrap();
-        let (inbox, trash) = (boxes[0].id, boxes.iter().find(|b| b.role == Role::Trash).unwrap().id);
+        let (inbox, trash) = (
+            boxes[0].id,
+            boxes.iter().find(|b| b.role == Role::Trash).unwrap().id,
+        );
         let id = store
-            .upsert(&a, &incoming("1", raw("m1@x", "Plan", "a@x.org", "Mon, 1 Dec 2026 10:00:00 +0000", None, "f"), inbox))
+            .upsert(
+                &a,
+                &incoming(
+                    "1",
+                    raw(
+                        "m1@x",
+                        "Plan",
+                        "a@x.org",
+                        "Mon, 1 Dec 2026 10:00:00 +0000",
+                        None,
+                        "f",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
-        store.change_flags(id, FlagChange { flagged: Some(true), ..FlagChange::default() }).unwrap();
-        assert_eq!(store.list(&List { view: Some(View::Starred), ..List::default() }).unwrap().len(), 1);
+        store
+            .change_flags(
+                id,
+                FlagChange {
+                    flagged: Some(true),
+                    ..FlagChange::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .list(&List {
+                    view: Some(View::Starred),
+                    ..List::default()
+                })
+                .unwrap()
+                .len(),
+            1
+        );
         store.add_to(id, trash, None).unwrap();
         store.remove_from(id, inbox).unwrap();
-        assert!(store.list(&List { view: Some(View::Starred), ..List::default() }).unwrap().is_empty());
-        assert!(store.list(&List { query: search::parse("plan", 0), ..List::default() }).unwrap().is_empty());
-        assert_eq!(store.list(&List { query: search::parse("plan in:trash", 0), ..List::default() }).unwrap().len(), 1);
+        assert!(
+            store
+                .list(&List {
+                    view: Some(View::Starred),
+                    ..List::default()
+                })
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .list(&List {
+                    query: search::parse("plan", 0),
+                    ..List::default()
+                })
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .list(&List {
+                    query: search::parse("plan in:trash", 0),
+                    ..List::default()
+                })
+                .unwrap()
+                .len(),
+            1
+        );
         store.remove_from(id, trash).unwrap();
         assert!(store.summary_of(id).is_err());
     }
@@ -1462,12 +1828,38 @@ pub(crate) mod tests {
         let a = AccountId("a".into());
         let inbox = store.set_mailboxes(&a, &boxes()).unwrap()[0].id;
         let id = store
-            .upsert(&a, &incoming("1", raw("m1@x", "Plan", "a@x.org", "Mon, 1 Dec 2026 10:00:00 +0000", None, "f"), inbox))
+            .upsert(
+                &a,
+                &incoming(
+                    "1",
+                    raw(
+                        "m1@x",
+                        "Plan",
+                        "a@x.org",
+                        "Mon, 1 Dec 2026 10:00:00 +0000",
+                        None,
+                        "f",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
         store.snooze(id, Some(crate::now() + 3600)).unwrap();
-        let inbox_list = List { view: Some(View::Role { role: Role::Inbox }), ..List::default() };
+        let inbox_list = List {
+            view: Some(View::Role { role: Role::Inbox }),
+            ..List::default()
+        };
         assert!(store.list(&inbox_list).unwrap().is_empty());
-        assert_eq!(store.list(&List { view: Some(View::Snoozed), ..List::default() }).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .list(&List {
+                    view: Some(View::Snoozed),
+                    ..List::default()
+                })
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(store.wake_snoozed(crate::now() + 7200).unwrap(), vec![id]);
         assert_eq!(store.list(&inbox_list).unwrap().len(), 1);
     }
@@ -1480,7 +1872,10 @@ pub(crate) mod tests {
             id: 0,
             account: a,
             raw: b"x".to_vec(),
-            envelope: Envelope { from: "me@x".into(), to: vec!["you@y".into()] },
+            envelope: Envelope {
+                from: "me@x".into(),
+                to: vec!["you@y".into()],
+            },
             subject: "Hi".into(),
             send_at: 10,
             state: OutState::Waiting,
@@ -1504,7 +1899,10 @@ pub(crate) mod tests {
         store.set_sync_state(&a, Some(inbox), "uv:1").unwrap();
         store.set_sync_state(&a, None, "h:9").unwrap();
         store.set_sync_state(&a, None, "h:10").unwrap();
-        assert_eq!(store.sync_state(&a, Some(inbox)).unwrap().as_deref(), Some("uv:1"));
+        assert_eq!(
+            store.sync_state(&a, Some(inbox)).unwrap().as_deref(),
+            Some("uv:1")
+        );
         assert_eq!(store.sync_state(&a, None).unwrap().as_deref(), Some("h:10"));
     }
 }

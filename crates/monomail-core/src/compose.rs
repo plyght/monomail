@@ -28,9 +28,14 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "from", rename_all = "snake_case")]
 pub enum Source {
-    File { path: PathBuf },
+    File {
+        path: PathBuf,
+    },
     /// An attachment of a stored message, as a forward carries it.
-    Message { message: MessageId, index: usize },
+    Message {
+        message: MessageId,
+        index: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -116,9 +121,15 @@ impl Draft {
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase();
-        ["attached", "attachment", "i've attached", "see attached", "enclosed"]
-            .iter()
-            .any(|w| own.contains(w))
+        [
+            "attached",
+            "attachment",
+            "i've attached",
+            "see attached",
+            "enclosed",
+        ]
+        .iter()
+        .any(|w| own.contains(w))
     }
 }
 
@@ -126,7 +137,10 @@ pub fn valid_email(email: &str) -> bool {
     let Some((local, domain)) = email.rsplit_once('@') else {
         return false;
     };
-    !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !email.contains(char::is_whitespace)
+    !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !email.contains(char::is_whitespace)
 }
 
 fn signature_block(account: &Account) -> String {
@@ -142,12 +156,20 @@ fn prefixed(prefix: &str, subject: &str) -> String {
         "Re:" => lower.starts_with("re:") || lower.starts_with("aw:"),
         _ => lower.starts_with("fwd:") || lower.starts_with("fw:"),
     };
-    if has { subject.to_string() } else { format!("{prefix} {subject}") }
+    if has {
+        subject.to_string()
+    } else {
+        format!("{prefix} {subject}")
+    }
 }
 
 fn date_line(date: i64) -> String {
     chrono::DateTime::from_timestamp(date, 0)
-        .map(|d| d.with_timezone(&chrono::Local).format("%a, %b %-d, %Y at %-I:%M %p").to_string())
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%a, %b %-d, %Y at %-I:%M %p")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -158,7 +180,13 @@ fn quoted(message: &Message) -> String {
         .or_else(|| message.html.as_deref().map(crate::html::to_text))
         .unwrap_or_default();
     text.lines()
-        .map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") })
+        .map(|l| {
+            if l.is_empty() {
+                ">".to_string()
+            } else {
+                format!("> {l}")
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -179,19 +207,28 @@ pub fn reply(account: &Account, message: &Message, all: bool) -> Draft {
     let mut cc = Vec::new();
     if all {
         for person in s.to.iter().chain(&message.cc) {
-            if !account.owns(&person.email) && !to.iter().chain(&cc).any(|a: &Address| a.email.eq_ignore_ascii_case(&person.email)) {
+            if !account.owns(&person.email)
+                && !to
+                    .iter()
+                    .chain(&cc)
+                    .any(|a: &Address| a.email.eq_ignore_ascii_case(&person.email))
+            {
                 cc.push(person.clone());
             }
         }
     }
     to.dedup_by(|a, b| a.email.eq_ignore_ascii_case(&b.email));
     // The identity it was sent to answers it.
-    let from = s
-        .to
-        .iter()
-        .chain(&message.cc)
-        .find_map(|a| account.identities().into_iter().find(|i| i.email.eq_ignore_ascii_case(&a.email)))
-        .unwrap_or_else(|| account.address());
+    let from =
+        s.to.iter()
+            .chain(&message.cc)
+            .find_map(|a| {
+                account
+                    .identities()
+                    .into_iter()
+                    .find(|i| i.email.eq_ignore_ascii_case(&a.email))
+            })
+            .unwrap_or_else(|| account.address());
     let mut references = message.references.clone();
     references.extend(message.message_id.clone());
     Draft {
@@ -222,7 +259,13 @@ pub fn reply(account: &Account, message: &Message, all: bool) -> Draft {
 /// `message` forwarded, with its attachments.
 pub fn forward(account: &Account, message: &Message) -> Draft {
     let s = &message.summary;
-    let list = |people: &[Address]| people.iter().map(Address::to_string).collect::<Vec<_>>().join(", ");
+    let list = |people: &[Address]| {
+        people
+            .iter()
+            .map(Address::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut header = format!(
         "---------- Forwarded message ----------\nFrom: {}\nDate: {}\nSubject: {}\nTo: {}\n",
         s.from,
@@ -265,7 +308,8 @@ pub fn forward(account: &Account, message: &Message) -> Draft {
 
 /// An attachment from a file on disk.
 pub fn attach_file(path: PathBuf) -> Result<AttachmentDraft> {
-    let meta = std::fs::metadata(&path).map_err(|e| Error::invalid(format!("Can't attach {}: {e}", path.display())))?;
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| Error::invalid(format!("Can't attach {}: {e}", path.display())))?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -344,7 +388,10 @@ pub fn html_of(text: &str) -> String {
         for span in crate::html::linkify(content) {
             let text = crate::html::escape(&span.text);
             match span.link {
-                Some(link) => out.push_str(&format!("<a href=\"{}\">{text}</a>", crate::html::escape(&link))),
+                Some(link) => out.push_str(&format!(
+                    "<a href=\"{}\">{text}</a>",
+                    crate::html::escape(&link)
+                )),
                 None => out.push_str(&text),
             }
         }
@@ -365,15 +412,30 @@ pub struct Built {
 }
 
 /// Builds `draft` with its attachments' bytes, which the caller read.
-pub fn build(draft: &Draft, attachments: Vec<(AttachmentDraft, Vec<u8>)>, now: i64) -> Result<Built> {
-    let domain = draft.from.email.rsplit('@').next().unwrap_or("monomail.local");
+pub fn build(
+    draft: &Draft,
+    attachments: Vec<(AttachmentDraft, Vec<u8>)>,
+    now: i64,
+) -> Result<Built> {
+    let domain = draft
+        .from
+        .email
+        .rsplit('@')
+        .next()
+        .unwrap_or("monomail.local");
     let message_id = format!("{}.{}@{}", now, random_part(), domain);
     let mut builder = MessageBuilder::new()
-        .from(MimeAddress::new_address(draft.from.name.clone(), draft.from.email.clone()))
+        .from(MimeAddress::new_address(
+            draft.from.name.clone(),
+            draft.from.email.clone(),
+        ))
         .subject(draft.subject.clone())
         .date(now)
         .message_id(message_id.clone())
-        .header("X-Mailer", mail_builder::headers::raw::Raw::new(format!("Monomail {}", crate::VERSION)))
+        .header(
+            "X-Mailer",
+            mail_builder::headers::raw::Raw::new(format!("Monomail {}", crate::VERSION)),
+        )
         .text_body(draft.body.clone())
         .html_body(html_of(&draft.body));
     if !draft.to.is_empty() {
@@ -392,7 +454,9 @@ pub fn build(draft: &Draft, attachments: Vec<(AttachmentDraft, Vec<u8>)>, now: i
     for (attachment, bytes) in attachments {
         builder = builder.attachment(attachment.mime.clone(), attachment.name.clone(), bytes);
     }
-    let raw = builder.write_to_vec().map_err(|e| Error::invalid(e.to_string()))?;
+    let raw = builder
+        .write_to_vec()
+        .map_err(|e| Error::invalid(e.to_string()))?;
     Ok(Built {
         raw,
         envelope: Envelope {
@@ -410,7 +474,13 @@ fn random_part() -> String {
 
 /// The answer to an invitation, as Calendar sends it: text for people and
 /// an iTIP REPLY for their calendar.
-pub fn invite_reply(account: &Account, message: &Message, invite: &Invite, answer: Answer, now: i64) -> Result<Built> {
+pub fn invite_reply(
+    account: &Account,
+    message: &Message,
+    invite: &Invite,
+    answer: Answer,
+    now: i64,
+) -> Result<Built> {
     let organizer = invite
         .organizer
         .clone()
@@ -419,21 +489,34 @@ pub fn invite_reply(account: &Account, message: &Message, invite: &Invite, answe
         .map(|d| d.format("%Y%m%dT%H%M%SZ").to_string())
         .unwrap_or_default();
     let ics = calendar::reply(invite, &account.email, answer, &stamp);
-    let text = format!("{} has {} your invitation: {}", account.name, answer.verb().to_lowercase(), invite.summary);
+    let text = format!(
+        "{} has {} your invitation: {}",
+        account.name,
+        answer.verb().to_lowercase(),
+        invite.summary
+    );
     let domain = account.email.rsplit('@').next().unwrap_or("monomail.local");
     let message_id = format!("{}.{}@{}", now, random_part(), domain);
     let body = MimePart::new(
         ContentType::new("multipart/alternative"),
         BodyPart::Multipart(vec![
-            MimePart::new(ContentType::new("text/plain").attribute("charset", "utf-8"), BodyPart::Text(text.into())),
             MimePart::new(
-                ContentType::new("text/calendar").attribute("method", "REPLY").attribute("charset", "utf-8"),
+                ContentType::new("text/plain").attribute("charset", "utf-8"),
+                BodyPart::Text(text.into()),
+            ),
+            MimePart::new(
+                ContentType::new("text/calendar")
+                    .attribute("method", "REPLY")
+                    .attribute("charset", "utf-8"),
                 BodyPart::Text(ics.into()),
             ),
         ]),
     );
     let raw = MessageBuilder::new()
-        .from(MimeAddress::new_address(Some(account.name.clone()), account.email.clone()))
+        .from(MimeAddress::new_address(
+            Some(account.name.clone()),
+            account.email.clone(),
+        ))
         .to(organizer.clone())
         .subject(format!("{}: {}", answer.verb(), invite.summary))
         .date(now)
@@ -466,7 +549,11 @@ mod tests {
             email: "me@x.org".into(),
             aliases: vec![Address::new(Some("Me"), "alias@x.org")],
             protocol,
-            auth: if auth == Auth::Password { auth } else { Auth::Password },
+            auth: if auth == Auth::Password {
+                auth
+            } else {
+                Auth::Password
+            },
             color: None,
             signature: Some("Me".into()),
             keep_days: None,
@@ -481,7 +568,10 @@ mod tests {
                 thread: 1,
                 mailbox: 1,
                 from: Address::new(Some("Ann"), "ann@y.org"),
-                to: vec![Address::new(None, "alias@x.org"), Address::new(None, "bob@z.org")],
+                to: vec![
+                    Address::new(None, "alias@x.org"),
+                    Address::new(None, "bob@z.org"),
+                ],
                 subject: "Plan".into(),
                 snippet: String::new(),
                 date: 0,
@@ -492,7 +582,10 @@ mod tests {
                 snoozed_until: None,
                 send_at: None,
             },
-            cc: vec![Address::new(None, "cy@w.org"), Address::new(None, "me@x.org")],
+            cc: vec![
+                Address::new(None, "cy@w.org"),
+                Address::new(None, "me@x.org"),
+            ],
             bcc: vec![],
             reply_to: vec![],
             message_id: Some("m1@y.org".into()),
@@ -545,7 +638,14 @@ mod tests {
         draft.subject = "Hi".into();
         draft.body = "See https://x.org\n> quoted".into();
         draft.in_reply_to = Some("m1@y.org".into());
-        let file = AttachmentDraft { name: "n.txt".into(), mime: "text/plain".into(), size: 2, source: Source::File { path: "n.txt".into() } };
+        let file = AttachmentDraft {
+            name: "n.txt".into(),
+            mime: "text/plain".into(),
+            size: 2,
+            source: Source::File {
+                path: "n.txt".into(),
+            },
+        };
         let built = build(&draft, vec![(file, b"hi".to_vec())], 1_800_000_000).unwrap();
         assert_eq!(built.envelope.to, ["ann@y.org", "secret@q.org"]);
         let raw = String::from_utf8_lossy(&built.raw);
@@ -553,7 +653,10 @@ mod tests {
         let parsed = crate::mime::parse(&built.raw).unwrap();
         assert_eq!(parsed.subject, "Hi");
         assert_eq!(parsed.in_reply_to.as_deref(), Some("m1@y.org"));
-        assert_eq!(parsed.message_id.as_deref(), Some(built.message_id.as_str()));
+        assert_eq!(
+            parsed.message_id.as_deref(),
+            Some(built.message_id.as_str())
+        );
         assert!(parsed.html.unwrap().contains("<a href=\"https://x.org\">"));
         assert_eq!(parsed.attachments[0].name, "n.txt");
     }

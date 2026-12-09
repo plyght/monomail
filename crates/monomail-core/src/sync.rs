@@ -31,15 +31,33 @@ pub enum Status {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Status { account: AccountId, status: Status },
+    Status {
+        account: AccountId,
+        status: Status,
+    },
     /// The store changed: lists should read it again.
-    Changed { account: Option<AccountId> },
+    Changed {
+        account: Option<AccountId>,
+    },
     /// New mail that stayed in the inbox, for notifications.
-    Arrived { account: AccountId, messages: Vec<MessageId> },
-    Sent { account: AccountId, subject: String },
-    SendFailed { account: AccountId, subject: String, error: String },
+    Arrived {
+        account: AccountId,
+        messages: Vec<MessageId>,
+    },
+    Sent {
+        account: AccountId,
+        subject: String,
+    },
+    SendFailed {
+        account: AccountId,
+        subject: String,
+        error: String,
+    },
     /// A queued change the server kept refusing, given up on.
-    Dropped { account: AccountId, error: String },
+    Dropped {
+        account: AccountId,
+        error: String,
+    },
 }
 
 pub type Listener = Arc<dyn Fn(Event) + Send + Sync>;
@@ -81,7 +99,14 @@ const ATTEMPTS: u32 = 5;
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 
 impl Engine {
-    pub fn start(db: PathBuf, accounts: Accounts, secrets: Secrets, rules: Rules, options: Options, listener: Listener) -> Arc<Engine> {
+    pub fn start(
+        db: PathBuf,
+        accounts: Accounts,
+        secrets: Secrets,
+        rules: Rules,
+        options: Options,
+        listener: Listener,
+    ) -> Arc<Engine> {
         let engine = Arc::new(Engine {
             db,
             accounts,
@@ -138,7 +163,13 @@ impl Engine {
                 .name(format!("sync {}", account.id))
                 .spawn(move || work(context, receive))
                 .ok();
-            workers.insert(account.id, Worker { commands: send, stop });
+            workers.insert(
+                account.id,
+                Worker {
+                    commands: send,
+                    stop,
+                },
+            );
         }
     }
 
@@ -173,9 +204,12 @@ impl Engine {
                 .send(Command::Fetch(message, reply))
                 .map_err(|_| Error::new(ErrorCode::Network, "The account's sync stopped."))?;
         }
-        answer
-            .recv_timeout(Duration::from_secs(60))
-            .map_err(|_| Error::new(ErrorCode::Network, "The server took too long to send the message."))?
+        answer.recv_timeout(Duration::from_secs(60)).map_err(|_| {
+            Error::new(
+                ErrorCode::Network,
+                "The server took too long to send the message.",
+            )
+        })?
     }
 
     /// Wakes snoozed mail and sends what's due, every half minute.
@@ -190,7 +224,9 @@ impl Engine {
                     let (tick, ticked) = mpsc::channel::<()>();
                     let _ = ticked.recv_timeout(Duration::from_secs(30));
                     drop(tick);
-                    let Some(engine) = engine.upgrade() else { return };
+                    let Some(engine) = engine.upgrade() else {
+                        return;
+                    };
                     if let Ok(store) = Store::open(&engine.db)
                         && let Ok(woke) = store.wake_snoozed(crate::now())
                         && !woke.is_empty()
@@ -212,7 +248,12 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        for worker in self.workers.lock().unwrap_or_else(PoisonError::into_inner).values() {
+        for worker in self
+            .workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+        {
             worker.stop.store(true, Ordering::Relaxed);
             let _ = worker.commands.send(Command::Stop);
         }
@@ -237,7 +278,10 @@ impl Context {
     }
 
     fn status(&self, status: Status) {
-        self.say(Event::Status { account: self.account.clone(), status });
+        self.say(Event::Status {
+            account: self.account.clone(),
+            status,
+        });
     }
 
     fn account(&self) -> Option<Account> {
@@ -245,7 +289,9 @@ impl Context {
     }
 
     fn connect(&self) -> Result<Box<dyn Backend>> {
-        let account = self.account().ok_or_else(|| Error::not_found("The account was removed."))?;
+        let account = self
+            .account()
+            .ok_or_else(|| Error::not_found("The account was removed."))?;
         backend::connect(&account, &self.secrets)
     }
 
@@ -295,13 +341,18 @@ fn work(context: Context, commands: mpsc::Receiver<Command>) {
                 }
             }
         }
-        let Some(server) = backend.as_mut() else { continue };
-        let mut result = flush(&context, &store, server.as_mut()).and_then(|_| send_due(&context, &store, server.as_mut()));
+        let Some(server) = backend.as_mut() else {
+            continue;
+        };
+        let mut result = flush(&context, &store, server.as_mut())
+            .and_then(|_| send_due(&context, &store, server.as_mut()));
         if result.is_ok() && sync_due {
             context.status(Status::Syncing);
             result = server.sync(&store).map(|report| {
                 arrived(&context, &store, report.new);
-                context.say(Event::Changed { account: Some(context.account.clone()) });
+                context.say(Event::Changed {
+                    account: Some(context.account.clone()),
+                });
             });
             if result.is_ok() {
                 sync_due = false;
@@ -335,14 +386,22 @@ fn work(context: Context, commands: mpsc::Receiver<Command>) {
             }
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
-                sync_due = context.every.is_some_and(|every| last_sync.elapsed() >= every);
+                sync_due = context
+                    .every
+                    .is_some_and(|every| last_sync.elapsed() >= every);
             }
         }
     }
 }
 
-fn server_fetch(backend: &mut Option<Box<dyn Backend>>, store: &Store, id: MessageId) -> Result<()> {
-    let server = backend.as_mut().ok_or_else(|| Error::new(ErrorCode::Network, "Not connected."))?;
+fn server_fetch(
+    backend: &mut Option<Box<dyn Backend>>,
+    store: &Store,
+    id: MessageId,
+) -> Result<()> {
+    let server = backend
+        .as_mut()
+        .ok_or_else(|| Error::new(ErrorCode::Network, "Not connected."))?;
     let fetched = server.fetch(store, id);
     if fetched.as_ref().is_err_and(lost) {
         *backend = None;
@@ -352,13 +411,18 @@ fn server_fetch(backend: &mut Option<Box<dyn Backend>>, store: &Store, id: Messa
 
 /// Until the next periodic sync, or the next message due to go out.
 fn next_wait(store: &Store, context: &Context, last_sync: Instant) -> Duration {
-    let mut wait = context
-        .every
-        .map_or(Duration::from_secs(3600), |every| every.saturating_sub(last_sync.elapsed()));
+    let mut wait = context.every.map_or(Duration::from_secs(3600), |every| {
+        every.saturating_sub(last_sync.elapsed())
+    });
     if let Ok(outbox) = store.outbox() {
         let now = crate::now();
-        for out in outbox.iter().filter(|o| o.account == context.account && o.state == OutState::Waiting) {
-            wait = wait.min(Duration::from_secs(out.send_at.saturating_sub(now).max(0) as u64));
+        for out in outbox
+            .iter()
+            .filter(|o| o.account == context.account && o.state == OutState::Waiting)
+        {
+            wait = wait.min(Duration::from_secs(
+                out.send_at.saturating_sub(now).max(0) as u64
+            ));
         }
     }
     wait.max(Duration::from_millis(200))
@@ -374,10 +438,15 @@ fn flush(context: &Context, store: &Store, server: &mut dyn Backend) -> Result<(
             Err(e) if e.code == ErrorCode::NotFound => store.done(pending.id)?,
             Err(e) if pending.attempts + 1 >= ATTEMPTS => {
                 store.done(pending.id)?;
-                context.say(Event::Dropped { account: context.account.clone(), error: e.message });
+                context.say(Event::Dropped {
+                    account: context.account.clone(),
+                    error: e.message,
+                });
                 // What the store shows may now be wrong: read the server's.
                 server.sync(store)?;
-                context.say(Event::Changed { account: Some(context.account.clone()) });
+                context.say(Event::Changed {
+                    account: Some(context.account.clone()),
+                });
             }
             Err(e) => {
                 store.failed(pending.id, &e.message)?;
@@ -402,7 +471,14 @@ fn send_due(context: &Context, store: &Store, server: &mut dyn Backend) -> Resul
             Ok(filed) => {
                 if filed == Filed::No
                     && let Some(sent) = store.mailbox_with_role(&context.account, Role::Sent)?
-                    && let Err(e) = server.apply(store, &Op::Append { mailbox: sent.id, raw_from_outbox: Some(out.id), draft: None })
+                    && let Err(e) = server.apply(
+                        store,
+                        &Op::Append {
+                            mailbox: sent.id,
+                            raw_from_outbox: Some(out.id),
+                            draft: None,
+                        },
+                    )
                 {
                     eprintln!("monomail: couldn't file a copy in Sent: {}", e.message);
                 }
@@ -411,14 +487,29 @@ fn send_due(context: &Context, store: &Store, server: &mut dyn Backend) -> Resul
                     .and_then(|d| store.draft(d).ok())
                     .and_then(|(_, body)| serde_json::from_str::<Draft>(&body).ok())
                     .map(|d| d.kind);
-                if let Some(original) = out.reply_to_message.filter(|&m| store.summary_of(m).is_ok()) {
+                if let Some(original) = out
+                    .reply_to_message
+                    .filter(|&m| store.summary_of(m).is_ok())
+                {
                     let set = if kind == Some(Kind::Forward) {
-                        FlagChange { forwarded: Some(true), ..FlagChange::default() }
+                        FlagChange {
+                            forwarded: Some(true),
+                            ..FlagChange::default()
+                        }
                     } else {
-                        FlagChange { answered: Some(true), ..FlagChange::default() }
+                        FlagChange {
+                            answered: Some(true),
+                            ..FlagChange::default()
+                        }
                     };
                     store.change_flags(original, set)?;
-                    store.enqueue(&context.account, &Op::Flags { message: original, set })?;
+                    store.enqueue(
+                        &context.account,
+                        &Op::Flags {
+                            message: original,
+                            set,
+                        },
+                    )?;
                 }
                 for to in &out.envelope.to {
                     store.learn(&crate::model::Address::new(None, to), now, true)?;
@@ -427,7 +518,10 @@ fn send_due(context: &Context, store: &Store, server: &mut dyn Backend) -> Resul
                     store.discard_draft(draft)?;
                 }
                 store.sent(out.id)?;
-                context.say(Event::Sent { account: context.account.clone(), subject: out.subject });
+                context.say(Event::Sent {
+                    account: context.account.clone(),
+                    subject: out.subject,
+                });
             }
             Err(e) => {
                 store.set_send_state(out.id, OutState::Failed, Some(&e.message))?;
@@ -455,7 +549,11 @@ fn arrived(context: &Context, store: &Store, new: Vec<MessageId>) {
     let mut stayed = Vec::new();
     for id in new {
         let mut acted = Vec::new();
-        if store.thread_of(id).and_then(|t| store.is_muted(t)).unwrap_or(false) {
+        if store
+            .thread_of(id)
+            .and_then(|t| store.is_muted(t))
+            .unwrap_or(false)
+        {
             acted.push(Action::Archive);
         }
         acted.extend(rules::actions(store, &rules, id).unwrap_or_default());
@@ -464,16 +562,20 @@ fn arrived(context: &Context, store: &Store, new: Vec<MessageId>) {
                 eprintln!("monomail: a rule couldn't run: {}", e.message);
             }
         }
-        let still_in_inbox = store
-            .memberships(id)
-            .ok()
-            .is_some_and(|boxes| boxes.iter().any(|(b, _)| store.mailbox(*b).is_ok_and(|m| m.role == Role::Inbox)));
+        let still_in_inbox = store.memberships(id).ok().is_some_and(|boxes| {
+            boxes
+                .iter()
+                .any(|(b, _)| store.mailbox(*b).is_ok_and(|m| m.role == Role::Inbox))
+        });
         if still_in_inbox && !store.flags(id).map(|f| f.seen).unwrap_or(true) {
             stayed.push(id);
         }
     }
     if !stayed.is_empty() {
-        context.say(Event::Arrived { account: context.account.clone(), messages: stayed });
+        context.say(Event::Arrived {
+            account: context.account.clone(),
+            messages: stayed,
+        });
     }
 }
 

@@ -7,13 +7,15 @@ use crate::backend;
 use crate::calendar::Answer;
 use crate::compose::{self, AttachmentDraft, Draft, Source};
 use crate::html::{self, Clean, Remote};
-use crate::model::{AccountId, Address, Attachment, Mailbox, Message, MessageId, Summary, ThreadId};
+use crate::model::{
+    AccountId, Address, Attachment, Mailbox, Message, MessageId, Summary, ThreadId,
+};
 use crate::rules::{Rule, Rules};
 use crate::secrets::{self, Secrets};
 use crate::store::{Contact, List, Op, OutState, Outgoing, Store};
 use crate::sync::{Engine, Listener, Options};
 use crate::unsubscribe::{self, How};
-use crate::{mime, Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, Result, mime, pgp};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -37,7 +39,12 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { undo_send: 10, load_remote: false, threaded: true, notify: true }
+        Settings {
+            undo_send: 10,
+            load_remote: false,
+            threaded: true,
+            notify: true,
+        }
     }
 }
 
@@ -70,6 +77,8 @@ pub struct Mail {
     rules: Rules,
     engine: Option<Arc<Engine>>,
     settings: Mutex<Settings>,
+    /// Passphrases of PGP keys, by fingerprint, kept until the app quits.
+    passphrases: Mutex<HashMap<String, String>>,
 }
 
 impl Mail {
@@ -86,7 +95,14 @@ impl Mail {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let engine = Engine::start(db.clone(), accounts.clone(), secrets.clone(), rules.clone(), options, listener);
+        let engine = Engine::start(
+            db.clone(),
+            accounts.clone(),
+            secrets.clone(),
+            rules.clone(),
+            options,
+            listener,
+        );
         Ok(Mail {
             store: Mutex::new(store),
             db,
@@ -96,6 +112,7 @@ impl Mail {
             rules,
             engine: Some(engine),
             settings: Mutex::new(settings),
+            passphrases: Mutex::default(),
         })
     }
 
@@ -110,6 +127,7 @@ impl Mail {
             rules: Rules::at(dir.join("rules.json")),
             engine: None,
             settings: Mutex::new(Settings::default()),
+            passphrases: Mutex::default(),
         }
     }
 
@@ -137,11 +155,15 @@ impl Mail {
     // Settings
 
     pub fn settings(&self) -> Settings {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn set_settings(&self, settings: Settings) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| Error::invalid(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(&settings).map_err(|e| Error::invalid(e.to_string()))?;
         crate::write_atomically(&self.dir.join("settings.json"), &bytes)?;
         *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = settings;
         Ok(())
@@ -170,9 +192,9 @@ impl Mail {
             Auth::Password => secrets::Kind::Password,
             Auth::OAuth(_) => secrets::Kind::RefreshToken,
         };
-        self.secrets
-            .set(&account.id, kind, secret)
-            .map_err(|e| Error::new(ErrorCode::Store, format!("Couldn't save the password: {e}")))?;
+        self.secrets.set(&account.id, kind, secret).map_err(|e| {
+            Error::new(ErrorCode::Store, format!("Couldn't save the password: {e}"))
+        })?;
         if let Err(e) = backend::connect(&account, &self.secrets) {
             self.secrets.forget(&account.id);
             return Err(e);
@@ -232,8 +254,9 @@ impl Mail {
 
     /// A whole message, asking the server for its body if it isn't here.
     pub fn message(&self, id: MessageId) -> Result<Message> {
-        if let Some(message) = self.store().message(id)? {
-            return Ok(message);
+        let stored = self.store().message(id)?;
+        if let Some(message) = stored {
+            return Ok(self.opened(id, message));
         }
         let (account, _) = self.store().remote(id)?;
         let engine = self
@@ -241,33 +264,117 @@ impl Mail {
             .as_ref()
             .ok_or_else(|| Error::new(ErrorCode::Network, "This message hasn't downloaded."))?;
         engine.fetch(&account, id)?;
-        self.store()
+        let message = self
+            .store()
             .message(id)?
-            .ok_or_else(|| Error::new(ErrorCode::Server, "The server didn't send the message."))
+            .ok_or_else(|| Error::new(ErrorCode::Server, "The server didn't send the message."))?;
+        Ok(self.opened(id, message))
+    }
+
+    // OpenPGP
+
+    pub fn keyring(&self) -> Result<pgp::Keyring> {
+        pgp::Keyring::at(self.dir.join("pgp"))
+    }
+
+    /// Remembers a key's passphrase until the app quits.
+    pub fn unlock_key(&self, fingerprint: &str, passphrase: &str) {
+        self.passphrases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(fingerprint.to_string(), passphrase.to_string());
+    }
+
+    fn passphrase(&self, key: &pgp::KeyInfo) -> Option<String> {
+        self.passphrases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key.fingerprint)
+            .cloned()
+    }
+
+    /// A message's raw bytes, decrypted if it was encrypted.
+    fn opened_raw(&self, id: MessageId) -> Result<Vec<u8>> {
+        let (raw, _) = self.store().raw(id)?;
+        if !pgp_inside(&raw) {
+            return Ok(raw);
+        }
+        let ring = self.keyring()?;
+        Ok(pgp::open(&raw, &ring, &|key| self.passphrase(key)).map_or(raw, |(inner, _)| inner))
+    }
+
+    /// Decrypts and checks the signature of a message that has PGP in it.
+    fn opened(&self, id: MessageId, message: Message) -> Message {
+        let Ok((raw, _)) = self.store().raw(id) else {
+            return message;
+        };
+        // A sender's Autocrypt header offers their key for replies.
+        if has_header(&raw, b"autocrypt:")
+            && let Ok(ring) = self.keyring()
+        {
+            let _ = ring.learn_autocrypt(&raw);
+        }
+        if !pgp_inside(&raw) {
+            return message;
+        }
+        let Ok(ring) = self.keyring() else {
+            return message;
+        };
+        match pgp::open(&raw, &ring, &|key| self.passphrase(key)) {
+            Ok((inner, security)) => {
+                let mut opened = Store::message_from(message.summary.clone(), &inner);
+                opened.security.encrypted |= security.encrypted;
+                opened.security.signed |= security.signed;
+                if security.verified.is_some() {
+                    opened.security.verified = security.verified;
+                }
+                opened
+            }
+            Err(e) => {
+                let mut message = message;
+                message.security.encrypted = true;
+                if message.text.is_none() && message.html.is_none() {
+                    message.text = Some(format!("This message is encrypted. {}", e.message));
+                }
+                message
+            }
+        }
     }
 
     /// A message ready for the reader: remote content held back unless the
     /// sender is trusted or `remote` asks for it, inline images inlined.
     pub fn read(&self, id: MessageId, remote: bool) -> Result<Reading> {
         let message = self.message(id)?;
-        let trusted = self.settings().load_remote || self.store().trusts(&message.summary.from.email)?;
+        let trusted =
+            self.settings().load_remote || self.store().trusts(&message.summary.from.email)?;
         let remote = remote || trusted;
         let html = match &message.html {
             Some(body) => {
-                let (raw, _) = self.store().raw(id)?;
+                let raw = self.opened_raw(id)?;
                 let mut cids = HashMap::new();
                 for attachment in &message.attachments {
                     if let Some(cid) = &attachment.content_id
                         && let Some((mime, bytes)) = mime::inline_by_cid(&raw, cid)
                     {
-                        cids.insert(cid.clone(), format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+                        cids.insert(
+                            cid.clone(),
+                            format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
+                        );
                     }
                 }
-                Some(html::sanitize(body, if remote { Remote::Allow } else { Remote::Block }, &cids))
+                Some(html::sanitize(
+                    body,
+                    if remote { Remote::Allow } else { Remote::Block },
+                    &cids,
+                ))
             }
             None => None,
         };
-        Ok(Reading { message, html, remote })
+        Ok(Reading {
+            message,
+            html,
+            remote,
+        })
     }
 
     pub fn attachment(&self, message: MessageId, index: usize) -> Result<(Attachment, Vec<u8>)> {
@@ -277,8 +384,9 @@ impl Mail {
             .into_iter()
             .find(|a| a.index == index)
             .ok_or_else(|| Error::not_found("The message has no such attachment."))?;
-        let (raw, _) = self.store().raw(message)?;
-        let bytes = mime::attachment(&raw, index).ok_or_else(|| Error::not_found("The attachment is empty."))?;
+        let raw = self.opened_raw(message)?;
+        let bytes = mime::attachment(&raw, index)
+            .ok_or_else(|| Error::not_found("The attachment is empty."))?;
         Ok((attachment, bytes))
     }
 
@@ -334,7 +442,8 @@ impl Mail {
             return Err(Error::invalid("A mailbox needs a name."));
         }
         self.account(account)?;
-        self.store().enqueue(account, &Op::CreateMailbox { name: name.into() })?;
+        self.store()
+            .enqueue(account, &Op::CreateMailbox { name: name.into() })?;
         self.flush(Some(account));
         self.sync_now(Some(account));
         Ok(())
@@ -345,7 +454,13 @@ impl Mail {
         if found.role != crate::model::Role::Custom {
             return Err(Error::invalid(format!("{} can't be renamed.", found.name)));
         }
-        self.store().enqueue(&found.account, &Op::RenameMailbox { mailbox, name: name.trim().into() })?;
+        self.store().enqueue(
+            &found.account,
+            &Op::RenameMailbox {
+                mailbox,
+                name: name.trim().into(),
+            },
+        )?;
         self.flush(Some(&found.account));
         self.sync_now(Some(&found.account));
         Ok(())
@@ -357,7 +472,8 @@ impl Mail {
         if found.role != crate::model::Role::Custom {
             return Err(Error::invalid(format!("{} can't be deleted.", found.name)));
         }
-        self.store().enqueue(&found.account, &Op::DeleteMailbox { mailbox })?;
+        self.store()
+            .enqueue(&found.account, &Op::DeleteMailbox { mailbox })?;
         self.flush(Some(&found.account));
         self.sync_now(Some(&found.account));
         Ok(())
@@ -393,7 +509,8 @@ impl Mail {
     /// Opens a saved draft.
     pub fn draft(&self, id: i64) -> Result<Draft> {
         let (_, body) = self.store().draft(id)?;
-        let mut draft: Draft = serde_json::from_str(&body).map_err(|e| Error::invalid(format!("The draft is damaged: {e}")))?;
+        let mut draft: Draft = serde_json::from_str(&body)
+            .map_err(|e| Error::invalid(format!("The draft is damaged: {e}")))?;
         draft.id = Some(id);
         Ok(draft)
     }
@@ -445,7 +562,17 @@ impl Mail {
             attachments.push((attachment.clone(), self.attachment_bytes(attachment)?));
         }
         let now = crate::now();
-        let built = compose::build(draft, attachments, now)?;
+        let mut built = compose::build(draft, attachments, now)?;
+        if draft.sign || draft.encrypt {
+            built.raw = self.keyring()?.protect(
+                &built.raw,
+                &built.envelope.from,
+                &built.envelope.to,
+                draft.sign,
+                draft.encrypt,
+                &|key| self.passphrase(key),
+            )?;
+        }
         let draft_id = self.save_draft(draft)?;
         let send_at = match when {
             When::Now => now + i64::from(self.settings().undo_send),
@@ -567,14 +694,45 @@ impl Mail {
     }
 }
 
+/// Whether a message's header names `field`, lowercase with its colon.
+fn has_header(raw: &[u8], field: &[u8]) -> bool {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw.len().min(64 * 1024));
+    raw[..end]
+        .split(|b| *b == b'\n')
+        .any(|line| line.len() >= field.len() && line[..field.len()].eq_ignore_ascii_case(field))
+}
+
+/// Whether a message carries OpenPGP: encrypted, signed or inline.
+fn pgp_inside(raw: &[u8]) -> bool {
+    let head = &raw[..raw.len().min(64 * 1024)];
+    let has = |needle: &[u8]| {
+        head.windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    };
+    has(b"multipart/encrypted") || has(b"application/pgp-signature") || has(b"-----BEGIN PGP")
+}
+
 /// A file name with no path in it.
 fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '\0') || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '\0') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.trim().trim_start_matches('.').to_string();
-    if cleaned.is_empty() { "attachment".into() } else { cleaned }
+    if cleaned.is_empty() {
+        "attachment".into()
+    } else {
+        cleaned
+    }
 }
 
 #[cfg(test)]
@@ -623,7 +781,11 @@ mod tests {
     }
 
     fn inbox(mail: &Mail, account: &AccountId) -> crate::model::MailboxId {
-        mail.store().mailbox_with_role(account, Role::Inbox).unwrap().unwrap().id
+        mail.store()
+            .mailbox_with_role(account, Role::Inbox)
+            .unwrap()
+            .unwrap()
+            .id
     }
 
     #[test]
@@ -647,7 +809,10 @@ mod tests {
     fn refuses_a_message_with_no_one_to_send_to() {
         let (_dir, mail, account) = mail();
         let draft = mail.new_draft(Some(&account)).unwrap();
-        assert_eq!(mail.send(&draft, When::Now).unwrap_err().code, ErrorCode::Invalid);
+        assert_eq!(
+            mail.send(&draft, When::Now).unwrap_err().code,
+            ErrorCode::Invalid
+        );
     }
 
     #[test]
@@ -673,9 +838,29 @@ mod tests {
         let inbox = inbox(&mail, &account);
         let id = mail
             .store()
-            .upsert(&account, &incoming("1", raw("<a@x>", "Hello", "a@example.com", "Mon, 1 Dec 2025 10:00:00 +0000", None, "Hi"), inbox))
+            .upsert(
+                &account,
+                &incoming(
+                    "1",
+                    raw(
+                        "<a@x>",
+                        "Hello",
+                        "a@example.com",
+                        "Mon, 1 Dec 2025 10:00:00 +0000",
+                        None,
+                        "Hi",
+                    ),
+                    inbox,
+                ),
+            )
             .unwrap();
-        let list = List { view: Some(View::Role { role: Role::Inbox }), query: Query::default(), threaded: true, limit: 50, offset: 0 };
+        let list = List {
+            view: Some(View::Role { role: Role::Inbox }),
+            query: Query::default(),
+            threaded: true,
+            limit: 50,
+            offset: 0,
+        };
         let undo = mail.act(&[id], &Action::Archive).unwrap();
         assert!(mail.list(&list).unwrap().is_empty());
         mail.undo(&undo).unwrap();

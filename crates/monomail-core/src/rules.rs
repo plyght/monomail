@@ -1,10 +1,10 @@
 //! Rules that sort new mail as it arrives, in `rules.json` in the support
 //! folder, as Gmail's filters and Mail's rules do.
 
+use crate::Result;
 use crate::actions::Action;
 use crate::model::{AccountId, MessageId, Role};
 use crate::store::Store;
-use crate::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -47,8 +47,12 @@ pub enum Then {
     Trash,
     Junk,
     /// Into the mailbox or label with this name or path.
-    MoveTo { mailbox: String },
-    Label { label: String },
+    MoveTo {
+        mailbox: String,
+    },
+    Label {
+        label: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -111,13 +115,27 @@ impl Facts {
         let summary = store.summary_of(message)?;
         let body = store
             .message(message)?
-            .map(|m| m.text.or(m.html.as_deref().map(crate::html::to_text)).unwrap_or_default())
+            .map(|m| {
+                m.text
+                    .or(m.html.as_deref().map(crate::html::to_text))
+                    .unwrap_or_default()
+            })
             .unwrap_or_else(|| summary.snippet.clone());
         let recipients = store.message(message)?.map(|m| m.cc).unwrap_or_default();
         Ok(Facts {
             account: summary.account,
-            from: format!("{} {}", summary.from.name.unwrap_or_default(), summary.from.email),
-            to: summary.to.iter().chain(&recipients).map(|a| a.email.clone()).collect::<Vec<_>>().join(" "),
+            from: format!(
+                "{} {}",
+                summary.from.name.unwrap_or_default(),
+                summary.from.email
+            ),
+            to: summary
+                .to
+                .iter()
+                .chain(&recipients)
+                .map(|a| a.email.clone())
+                .collect::<Vec<_>>()
+                .join(" "),
             subject: summary.subject,
             body,
             list: store.list_id(message)?.unwrap_or_default(),
@@ -192,7 +210,11 @@ pub fn actions(store: &Store, rules: &[Rule], message: MessageId) -> Result<Vec<
                     None => continue,
                 },
                 Then::Label { label } => match named(label) {
-                    Some(mailbox) if mailboxes.iter().any(|m| m.id == mailbox && m.role == Role::Custom) => {
+                    Some(mailbox)
+                        if mailboxes
+                            .iter()
+                            .any(|m| m.id == mailbox && m.role == Role::Custom) =>
+                    {
                         Action::Label { mailbox, add: true }
                     }
                     _ => continue,
@@ -220,17 +242,25 @@ mod tests {
 
     #[test]
     fn rules_match_all_or_any_and_only_their_account() {
-        let c = |field, test, value: &str| Condition { field, test, value: value.into() };
+        let c = |field, test, value: &str| Condition {
+            field,
+            test,
+            value: value.into(),
+        };
         let mut rule = Rule {
             name: "Receipts".into(),
             enabled: true,
             account: None,
             all: true,
-            conditions: vec![c(Field::From, Test::Is, "receipts@shop.com"), c(Field::Subject, Test::StartsWith, "your order")],
+            conditions: vec![
+                c(Field::From, Test::Is, "receipts@shop.com"),
+                c(Field::Subject, Test::StartsWith, "your order"),
+            ],
             then: vec![Then::Archive],
         };
         assert!(rule.matches(&facts()));
-        rule.conditions.push(c(Field::Body, Test::Contains, "refund"));
+        rule.conditions
+            .push(c(Field::Body, Test::Contains, "refund"));
         assert!(!rule.matches(&facts()));
         rule.all = false;
         assert!(rule.matches(&facts()));

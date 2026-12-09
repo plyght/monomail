@@ -68,11 +68,21 @@ pub fn credential(account: &Account, secrets: &Secrets) -> Result<Credential> {
         Auth::Password => secrets
             .get(&account.id, secrets::Kind::Password)
             .map(Credential::Password)
-            .ok_or_else(|| Error::new(ErrorCode::Auth, format!("No password saved for {}.", account.email))),
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Auth,
+                    format!("No password saved for {}.", account.email),
+                )
+            }),
         Auth::OAuth(provider) => {
             let refresh = secrets
                 .get(&account.id, secrets::Kind::RefreshToken)
-                .ok_or_else(|| Error::new(ErrorCode::Auth, format!("Sign in to {} again.", account.email)))?;
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::Auth,
+                        format!("Sign in to {} again.", account.email),
+                    )
+                })?;
             crate::oauth::access_token(provider, &refresh).map(Credential::Bearer)
         }
     }
@@ -83,7 +93,9 @@ pub fn connect(account: &Account, secrets: &Secrets) -> Result<Box<dyn Backend>>
     let credential = credential(account, secrets)?;
     Ok(match &account.protocol {
         Protocol::Imap { .. } => Box::new(imap::Imap::connect(account, credential)?),
-        Protocol::Jmap { session_url } => Box::new(jmap::Jmap::connect(account, session_url, credential)?),
+        Protocol::Jmap { session_url } => {
+            Box::new(jmap::Jmap::connect(account, session_url, credential)?)
+        }
         Protocol::Gmail => Box::new(gmail::Gmail::connect(account, credential)?),
     })
 }

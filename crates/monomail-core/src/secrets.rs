@@ -5,7 +5,11 @@
 use crate::model::AccountId;
 use std::path::PathBuf;
 
-const SERVICE: &str = if crate::DEV { "Monomail (Dev)" } else { "Monomail" };
+const SERVICE: &str = if crate::DEV {
+    "Monomail (Dev)"
+} else {
+    "Monomail"
+};
 
 /// What's kept for an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +47,9 @@ impl Secrets {
         let key = kind.key(account);
         match self {
             Secrets::System => system::set(&key, value).or_else(|e| {
-                log::warn(&format!("keyring unavailable ({e}); keeping the secret in a file"));
+                log::warn(&format!(
+                    "keyring unavailable ({e}); keeping the secret in a file"
+                ));
                 file_set(&fallback().ok_or("no support folder")?, &key, Some(value))
             }),
             Secrets::File(path) => file_set(path, &key, Some(value)),
@@ -148,7 +154,15 @@ mod system {
 
     pub fn set(key: &str, value: &str) -> Result<(), String> {
         let mut child = Command::new("secret-tool")
-            .args(["store", "--label", &format!("{SERVICE} {key}"), "service", SERVICE, "key", key])
+            .args([
+                "store",
+                "--label",
+                &format!("{SERVICE} {key}"),
+                "service",
+                SERVICE,
+                "key",
+                key,
+            ])
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

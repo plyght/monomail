@@ -59,18 +59,30 @@ pub fn client(provider: OAuthProvider) -> Option<ClientId> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let env = |name: &str, built: Option<&'static str>| {
-        std::env::var(name).ok().or(built.map(String::from)).filter(|v| !v.is_empty())
+        std::env::var(name)
+            .ok()
+            .or(built.map(String::from))
+            .filter(|v| !v.is_empty())
     };
     match provider {
         OAuthProvider::Google => Some(ClientId {
-            id: env("MONOMAIL_GOOGLE_CLIENT_ID", option_env!("MONOMAIL_GOOGLE_CLIENT_ID"))
-                .or(saved.google_client_id)?,
-            secret: env("MONOMAIL_GOOGLE_CLIENT_SECRET", option_env!("MONOMAIL_GOOGLE_CLIENT_SECRET"))
-                .or(saved.google_client_secret),
+            id: env(
+                "MONOMAIL_GOOGLE_CLIENT_ID",
+                option_env!("MONOMAIL_GOOGLE_CLIENT_ID"),
+            )
+            .or(saved.google_client_id)?,
+            secret: env(
+                "MONOMAIL_GOOGLE_CLIENT_SECRET",
+                option_env!("MONOMAIL_GOOGLE_CLIENT_SECRET"),
+            )
+            .or(saved.google_client_secret),
         }),
         OAuthProvider::Microsoft => Some(ClientId {
-            id: env("MONOMAIL_MICROSOFT_CLIENT_ID", option_env!("MONOMAIL_MICROSOFT_CLIENT_ID"))
-                .or(saved.microsoft_client_id)?,
+            id: env(
+                "MONOMAIL_MICROSOFT_CLIENT_ID",
+                option_env!("MONOMAIL_MICROSOFT_CLIENT_ID"),
+            )
+            .or(saved.microsoft_client_id)?,
             secret: None,
         }),
     }
@@ -83,7 +95,9 @@ fn not_configured(provider: OAuthProvider) -> Error {
     };
     Error::new(
         ErrorCode::Unsupported,
-        format!("Signing in with {name} needs an OAuth client id. Set it in Settings › Accounts, or use an app password."),
+        format!(
+            "Signing in with {name} needs an OAuth client id. Set it in Settings › Accounts, or use an app password."
+        ),
     )
 }
 
@@ -180,11 +194,17 @@ impl Pending {
             form.push(("client_secret", secret.clone()));
         }
         let reply = post_form(e.token, &form)?;
-        let access = reply.access_token.ok_or_else(|| auth_error(&reply.error, &reply.error_description))?;
+        let access = reply
+            .access_token
+            .ok_or_else(|| auth_error(&reply.error, &reply.error_description))?;
         let refresh = reply
             .refresh_token
             .ok_or_else(|| Error::new(ErrorCode::Auth, "The provider gave no refresh token."))?;
-        let claims = reply.id_token.as_deref().and_then(id_claims).unwrap_or_default();
+        let claims = reply
+            .id_token
+            .as_deref()
+            .and_then(id_claims)
+            .unwrap_or_default();
         remember(&refresh, &access, reply.expires_in);
         Ok(Tokens {
             refresh,
@@ -208,7 +228,10 @@ impl Pending {
                     if Instant::now() > deadline {
                         return Err(Error::new(ErrorCode::Auth, "Sign-in timed out."));
                     }
-                    #[expect(clippy::disallowed_methods, reason = "waits on the browser's redirect, off the UI thread")]
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "waits on the browser's redirect, off the UI thread"
+                    )]
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 Err(e) => return Err(network(e)),
@@ -219,20 +242,42 @@ impl Pending {
     /// Reads one request; a favicon or stray request answers None.
     fn answer(&self, mut stream: TcpStream) -> Result<Option<String>> {
         stream.set_nonblocking(false).map_err(network)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(network)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(network)?;
         let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line).map_err(network)?;
+        BufReader::new(&stream)
+            .read_line(&mut line)
+            .map_err(network)?;
         let path = line.split_whitespace().nth(1).unwrap_or("/");
         let query: HashMap<String, String> = url::Url::parse(&format!("http://localhost{path}"))
             .map(|u| u.query_pairs().into_owned().collect())
             .unwrap_or_default();
         let (status, body, result) = if query.get("state") != Some(&self.state) {
-            ("400 Bad Request", "This page isn't part of a Monomail sign-in.", Ok(None))
+            (
+                "400 Bad Request",
+                "This page isn't part of a Monomail sign-in.",
+                Ok(None),
+            )
         } else if let Some(code) = query.get("code") {
-            ("200 OK", "Signed in. You can close this tab and go back to Monomail.", Ok(Some(code.clone())))
+            (
+                "200 OK",
+                "Signed in. You can close this tab and go back to Monomail.",
+                Ok(Some(code.clone())),
+            )
         } else {
-            let error = query.get("error").cloned().unwrap_or_else(|| "cancelled".into());
-            ("200 OK", "Sign-in didn't finish. You can close this tab.", Err(Error::new(ErrorCode::Auth, format!("Sign-in failed: {error}"))))
+            let error = query
+                .get("error")
+                .cloned()
+                .unwrap_or_else(|| "cancelled".into());
+            (
+                "200 OK",
+                "Sign-in didn't finish. You can close this tab.",
+                Err(Error::new(
+                    ErrorCode::Auth,
+                    format!("Sign-in failed: {error}"),
+                )),
+            )
         };
         let page = format!(
             "<!doctype html><meta charset=utf-8><title>Monomail</title><body style=\"font:15px system-ui;padding:3em\">{body}</body>"
@@ -249,14 +294,20 @@ impl Pending {
 fn auth_error(error: &Option<String>, description: &Option<String>) -> Error {
     Error::new(
         ErrorCode::Auth,
-        description.clone().or_else(|| error.clone()).unwrap_or_else(|| "The provider refused the sign-in.".into()),
+        description
+            .clone()
+            .or_else(|| error.clone())
+            .unwrap_or_else(|| "The provider refused the sign-in.".into()),
     )
 }
 
 fn post_form(url: &str, form: &[(&str, String)]) -> Result<TokenReply> {
     let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut response = http().post(url).send_form(pairs).map_err(network)?;
-    response.body_mut().read_json::<TokenReply>().map_err(network)
+    response
+        .body_mut()
+        .read_json::<TokenReply>()
+        .map_err(network)
 }
 
 #[derive(Default, Deserialize)]
@@ -278,7 +329,8 @@ fn id_claims(token: &str) -> Option<Claims> {
 static CACHE: Mutex<Vec<(String, String, Instant)>> = Mutex::new(Vec::new());
 
 fn remember(refresh: &str, access: &str, expires_in: Option<u64>) {
-    let until = Instant::now() + Duration::from_secs(expires_in.unwrap_or(3600).saturating_sub(120));
+    let until =
+        Instant::now() + Duration::from_secs(expires_in.unwrap_or(3600).saturating_sub(120));
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     cache.retain(|(r, ..)| r != refresh);
     cache.push((refresh.into(), access.into(), until));

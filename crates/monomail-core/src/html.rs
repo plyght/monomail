@@ -53,19 +53,40 @@ fn is_tracker(url: &str) -> bool {
 /// Sanitizes `html`. `cids` maps a `cid:` id to the `data:` URL of the part
 /// it names.
 pub fn sanitize(html: &str, remote: Remote, cids: &HashMap<String, String>) -> Clean {
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     let blocked = Arc::new(AtomicUsize::new(0));
     let trackers = Arc::new(AtomicUsize::new(0));
     let tiny: HashSet<&str> = ["0", "1", "1px", "0px"].into_iter().collect();
     // A 1×1 image is a pixel whatever its host.
-    let pixels: HashSet<String> = pixel_srcs(html, &tiny).into_iter().map(String::from).collect();
+    let pixels: HashSet<String> = pixel_srcs(html, &tiny)
+        .into_iter()
+        .map(String::from)
+        .collect();
     let cids = cids.clone();
     let (counted_blocked, counted_trackers) = (blocked.clone(), trackers.clone());
     let mut builder = ammonia::Builder::default();
     builder
-        .add_tags(["center", "font", "table", "tbody", "thead", "tfoot", "tr", "td", "th", "caption", "col", "colgroup"])
-        .add_generic_attributes(["style", "class", "align", "valign", "width", "height", "bgcolor", "color", "dir", "border", "cellpadding", "cellspacing", "face", "size"])
+        .add_tags([
+            "center", "font", "table", "tbody", "thead", "tfoot", "tr", "td", "th", "caption",
+            "col", "colgroup",
+        ])
+        .add_generic_attributes([
+            "style",
+            "class",
+            "align",
+            "valign",
+            "width",
+            "height",
+            "bgcolor",
+            "color",
+            "dir",
+            "border",
+            "cellpadding",
+            "cellspacing",
+            "face",
+            "size",
+        ])
         .add_tag_attributes("img", ["src", "alt", "width", "height"])
         .add_tag_attributes("a", ["href", "title"])
         .add_url_schemes(["cid", "data", "mailto", "tel"])
@@ -76,7 +97,9 @@ pub fn sanitize(html: &str, remote: Remote, cids: &HashMap<String, String>) -> C
                 ("img", "src") => {
                     let trimmed = value.trim();
                     if let Some(cid) = trimmed.strip_prefix("cid:") {
-                        return cids.get(cid.trim_matches(['<', '>'])).map(|url| url.clone().into());
+                        return cids
+                            .get(cid.trim_matches(['<', '>']))
+                            .map(|url| url.clone().into());
                     }
                     if trimmed.starts_with("data:") {
                         return Some(value.into());
@@ -174,7 +197,8 @@ fn pixel_srcs<'a>(html: &'a str, tiny: &HashSet<&str>) -> HashSet<&'a str> {
             continue;
         }
         let small = |name| tag.attr(name).is_some_and(|v| tiny.contains(v.trim()));
-        if small("width") && small("height")
+        if small("width")
+            && small("height")
             && let Some(src) = tag.attr("src")
         {
             out.insert(src.trim());
@@ -204,7 +228,10 @@ impl<'a> Tag<'a> {
             let rest = rest[1..].trim_start();
             return Some(match rest.chars().next() {
                 Some(q @ ('"' | '\'')) => rest[1..].split(q).next().unwrap_or(""),
-                _ => rest.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or(""),
+                _ => rest
+                    .split(|c: char| c.is_whitespace() || c == '>')
+                    .next()
+                    .unwrap_or(""),
             });
         }
         None
@@ -256,8 +283,30 @@ pub enum Block {
 }
 
 const BLOCK_TAGS: &[&str] = &[
-    "p", "div", "br", "tr", "table", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6",
-    "blockquote", "pre", "hr", "center", "section", "article", "header", "footer", "td", "th",
+    "p",
+    "div",
+    "br",
+    "tr",
+    "table",
+    "li",
+    "ul",
+    "ol",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+    "hr",
+    "center",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "td",
+    "th",
 ];
 
 /// Decodes the entities mail uses.
@@ -343,7 +392,10 @@ fn tokenize(html: &str) -> Vec<Token<'_>> {
                     let split = inner.find(char::is_whitespace).unwrap_or(inner.len());
                     let name = &inner[..split];
                     // Script, style and head hold no text to read.
-                    if ["script", "style", "head", "title"].iter().any(|t| name.eq_ignore_ascii_case(t)) {
+                    if ["script", "style", "head", "title"]
+                        .iter()
+                        .any(|t| name.eq_ignore_ascii_case(t))
+                    {
                         let close = format!("</{}", name.to_ascii_lowercase());
                         let lower = rest.to_ascii_lowercase();
                         rest = lower.find(&close).map_or("", |at| {
@@ -381,7 +433,10 @@ pub fn to_text(html: &str) -> String {
                 } else {
                     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !collapsed.is_empty() {
-                        if text.starts_with(char::is_whitespace) && !out.ends_with(['\n', ' ']) && !out.is_empty() {
+                        if text.starts_with(char::is_whitespace)
+                            && !out.ends_with(['\n', ' '])
+                            && !out.is_empty()
+                        {
                             out.push(' ');
                         }
                         out.push_str(&collapsed);
@@ -482,14 +537,27 @@ pub fn to_blocks(html: &str) -> Vec<Block> {
                 return;
             }
             let link = self.link.last().cloned().flatten();
-            let (bold, italic, mono) = (self.bold > 0 || self.heading.is_some(), self.italic > 0, self.mono > 0);
+            let (bold, italic, mono) = (
+                self.bold > 0 || self.heading.is_some(),
+                self.italic > 0,
+                self.mono > 0,
+            );
             if let Some(last) = self.spans.last_mut()
-                && last.bold == bold && last.italic == italic && last.mono == mono && last.link == link
+                && last.bold == bold
+                && last.italic == italic
+                && last.mono == mono
+                && last.link == link
             {
                 last.text.push_str(text);
                 return;
             }
-            self.spans.push(Span { text: text.into(), bold, italic, mono, link });
+            self.spans.push(Span {
+                text: text.into(),
+                bold,
+                italic,
+                mono,
+                link,
+            });
         }
     }
     fn trim(mut spans: Vec<Span>) -> Vec<Span> {
@@ -517,7 +585,10 @@ pub fn to_blocks(html: &str) -> Vec<Block> {
                     if c.is_whitespace() {
                         space = true;
                     } else {
-                        if space && (!collapsed.is_empty() || s.spans.last().is_some_and(|l| !l.text.ends_with(' '))) {
+                        if space
+                            && (!collapsed.is_empty()
+                                || s.spans.last().is_some_and(|l| !l.text.ends_with(' ')))
+                        {
                             collapsed.push(' ');
                         }
                         space = false;
@@ -631,7 +702,11 @@ pub fn text_to_blocks(text: &str) -> Vec<Block> {
             return;
         }
         let spans = linkify(&lines.join("\n"));
-        blocks.push(if quoted { Block::Quote(spans) } else { Block::Paragraph(spans) });
+        blocks.push(if quoted {
+            Block::Quote(spans)
+        } else {
+            Block::Paragraph(spans)
+        });
         lines.clear();
     };
     for line in text.lines() {
@@ -655,22 +730,32 @@ pub fn text_to_blocks(text: &str) -> Vec<Block> {
 pub fn linkify(text: &str) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut plain = String::new();
-    let mut words = text.split_inclusive(char::is_whitespace).peekable();
-    while let Some(word) = words.next() {
+    let words = text.split_inclusive(char::is_whitespace);
+    for word in words {
         let bare = word.trim_end();
         let url = bare.trim_end_matches(['.', ',', ')', ';', ':', '!', '?']);
         if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
             if !plain.is_empty() {
-                spans.push(Span { text: std::mem::take(&mut plain), ..Span::default() });
+                spans.push(Span {
+                    text: std::mem::take(&mut plain),
+                    ..Span::default()
+                });
             }
-            spans.push(Span { text: url.into(), link: Some(url.into()), ..Span::default() });
+            spans.push(Span {
+                text: url.into(),
+                link: Some(url.into()),
+                ..Span::default()
+            });
             plain.push_str(&word[url.len()..]);
         } else {
             plain.push_str(word);
         }
     }
     if !plain.is_empty() {
-        spans.push(Span { text: plain, ..Span::default() });
+        spans.push(Span {
+            text: plain,
+            ..Span::default()
+        });
     }
     spans
 }
@@ -726,10 +811,14 @@ mod tests {
 
     #[test]
     fn html_becomes_blocks_with_links_and_marks() {
-        let blocks = to_blocks(r#"<h1>Title</h1><p>Go <a href="https://x.org?a=1&amp;b=2">here</a> <i>now</i></p><ol><li>a</li><li>b</li></ol><blockquote>q</blockquote>"#);
+        let blocks = to_blocks(
+            r#"<h1>Title</h1><p>Go <a href="https://x.org?a=1&amp;b=2">here</a> <i>now</i></p><ol><li>a</li><li>b</li></ol><blockquote>q</blockquote>"#,
+        );
         assert_eq!(blocks.len(), 5);
         assert!(matches!(&blocks[0], Block::Heading(1, s) if s[0].text == "Title"));
-        let Block::Paragraph(spans) = &blocks[1] else { panic!() };
+        let Block::Paragraph(spans) = &blocks[1] else {
+            panic!()
+        };
         assert_eq!(spans[1].link.as_deref(), Some("https://x.org?a=1&b=2"));
         assert!(spans[2].text.contains("now") && spans[2].italic);
         assert!(matches!(&blocks[3], Block::Item { marker, .. } if marker == "2."));
@@ -739,7 +828,9 @@ mod tests {
     #[test]
     fn plain_text_finds_its_links_and_quotes() {
         let blocks = text_to_blocks("See https://x.org/a.\n\n> quoted\n> more\nback");
-        let Block::Paragraph(spans) = &blocks[0] else { panic!() };
+        let Block::Paragraph(spans) = &blocks[0] else {
+            panic!()
+        };
         assert_eq!(spans[1].link.as_deref(), Some("https://x.org/a"));
         assert_eq!(spans[2].text, ".");
         assert!(matches!(&blocks[1], Block::Quote(s) if s[0].text == "quoted\nmore"));

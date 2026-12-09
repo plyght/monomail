@@ -292,7 +292,12 @@ impl Accounts {
     /// Puts the accounts in this order, for the sidebar.
     pub fn reorder(&self, order: &[AccountId]) -> std::io::Result<()> {
         let mut accounts = self.list();
-        accounts.sort_by_key(|a| order.iter().position(|id| id == &a.id).unwrap_or(usize::MAX));
+        accounts.sort_by_key(|a| {
+            order
+                .iter()
+                .position(|id| id == &a.id)
+                .unwrap_or(usize::MAX)
+        });
         self.write(accounts)
     }
 
@@ -314,7 +319,11 @@ impl Accounts {
             .filter(char::is_ascii_alphanumeric)
             .collect::<String>()
             .to_ascii_lowercase();
-        let base = if base.is_empty() { "account".into() } else { base };
+        let base = if base.is_empty() {
+            "account".into()
+        } else {
+            base
+        };
         let taken = self.list();
         let mut id = base.clone();
         let mut n = 2;

@@ -11,7 +11,13 @@ use lettre::{SmtpTransport, Transport};
 use std::time::Duration;
 
 /// Sends `raw` through `server`, signing in as `user`.
-pub fn send(server: &Server, user: &str, credential: &Credential, raw: &[u8], envelope: &Envelope) -> Result<()> {
+pub fn send(
+    server: &Server,
+    user: &str,
+    credential: &Credential,
+    raw: &[u8],
+    envelope: &Envelope,
+) -> Result<()> {
     let tls = TlsParameters::builder(server.host.clone())
         // A bridge on this computer, such as Proton's, signs with its own
         // certificate; nothing leaves the machine.
@@ -38,14 +44,25 @@ pub fn send(server: &Server, user: &str, credential: &Credential, raw: &[u8], en
         a.parse()
             .map_err(|_| Error::invalid(format!("“{a}” isn't an email address.")))
     };
-    let to = envelope.to.iter().map(|a| parse(a)).collect::<Result<Vec<_>>>()?;
-    let envelope = SmtpEnvelope::new(Some(parse(&envelope.from)?), to).map_err(|e| Error::invalid(e.to_string()))?;
+    let to = envelope
+        .to
+        .iter()
+        .map(|a| parse(a))
+        .collect::<Result<Vec<_>>>()?;
+    let envelope = SmtpEnvelope::new(Some(parse(&envelope.from)?), to)
+        .map_err(|e| Error::invalid(e.to_string()))?;
     builder.build().send_raw(&envelope, raw).map_err(|e| {
         let text = e.to_string();
         if e.is_permanent() && (text.contains("535") || text.to_lowercase().contains("auth")) {
-            Error::new(ErrorCode::Auth, format!("The mail server refused the sign-in: {text}"))
+            Error::new(
+                ErrorCode::Auth,
+                format!("The mail server refused the sign-in: {text}"),
+            )
         } else if e.is_permanent() {
-            Error::new(ErrorCode::Server, format!("The mail server refused the message: {text}"))
+            Error::new(
+                ErrorCode::Server,
+                format!("The mail server refused the message: {text}"),
+            )
         } else {
             network(text)
         }
