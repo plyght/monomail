@@ -212,6 +212,7 @@ impl MailWindow {
             threaded: self.mail.settings().threaded,
             limit: self.limit,
             offset: 0,
+            after: None,
         }
     }
 

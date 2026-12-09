@@ -357,6 +357,7 @@ impl Call for SearchMail {
             threaded: self.threaded.unwrap_or(mail.settings().threaded),
             limit: self.limit + 1,
             offset: self.offset,
+            after: None,
         };
         let mut found = mail.list(&list)?;
         let next_offset = (found.len() > self.limit).then_some(self.offset + self.limit);

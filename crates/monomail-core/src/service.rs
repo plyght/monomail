@@ -860,6 +860,7 @@ mod tests {
             threaded: true,
             limit: 50,
             offset: 0,
+            after: None,
         };
         let undo = mail.act(&[id], &Action::Archive).unwrap();
         assert!(mail.list(&list).unwrap().is_empty());
