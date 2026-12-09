@@ -348,7 +348,13 @@ fn work(context: Context, commands: mpsc::Receiver<Command>) {
             .and_then(|_| send_due(&context, &store, server.as_mut()));
         if result.is_ok() && sync_due {
             context.status(Status::Syncing);
-            result = server.sync(&store).map(|report| {
+            let account = context.account.clone();
+            let mut progress = || {
+                context.say(Event::Changed {
+                    account: Some(account.clone()),
+                })
+            };
+            result = server.sync(&store, &mut progress).map(|report| {
                 arrived(&context, &store, report.new);
                 context.say(Event::Changed {
                     account: Some(context.account.clone()),
@@ -443,7 +449,7 @@ fn flush(context: &Context, store: &Store, server: &mut dyn Backend) -> Result<(
                     error: e.message,
                 });
                 // What the store shows may now be wrong: read the server's.
-                server.sync(store)?;
+                server.sync(store, &mut || {})?;
                 context.say(Event::Changed {
                     account: Some(context.account.clone()),
                 });

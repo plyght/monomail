@@ -31,8 +31,9 @@ pub enum Filed {
 
 pub trait Backend: Send {
     /// Brings the store up to date: mailboxes, new messages, changed flags and
-    /// messages gone from the server.
-    fn sync(&mut self, store: &Store) -> Result<Report>;
+    /// messages gone from the server. `progress` runs whenever part of it is
+    /// in the store, so the window can show a folder before the rest arrive.
+    fn sync(&mut self, store: &Store, progress: &mut dyn FnMut()) -> Result<Report>;
 
     /// Fetches a message's whole body into the store.
     fn fetch(&mut self, store: &Store, message: MessageId) -> Result<()>;

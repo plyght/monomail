@@ -176,6 +176,8 @@ impl Imap {
         mailbox: MailboxId,
         folder: &str,
         first_account_sync: bool,
+        progress: &mut dyn FnMut(),
+        wanted: &mut Vec<(u32, MessageId)>,
     ) -> Result<Vec<MessageId>> {
         let account = self.account.id.clone();
         let selected = self.select(folder, false)?;
@@ -258,38 +260,25 @@ impl Imap {
                 })
                 .collect();
             arrived.sort_by_key(|(uid, _)| std::cmp::Reverse(*uid));
-            // The newest arrive whole, so they read at once and offline.
-            let up_front: Vec<String> = arrived
-                .iter()
-                .take(super::BODIES_UP_FRONT)
-                .map(|(uid, _)| uid.to_string())
-                .collect();
-            if !up_front.is_empty() {
-                let bodies = self
-                    .session
-                    .uid_fetch(up_front.join(","), "(UID BODY.PEEK[])")
-                    .map_err(imap_error)?;
-                let bodies: HashMap<u32, Vec<u8>> = bodies
-                    .iter()
-                    .filter_map(|f| Some((f.uid?, f.body()?.to_vec())))
-                    .collect();
-                for (uid, incoming) in &mut arrived {
-                    if let Some(body) = bodies.get(uid) {
-                        incoming.raw = body.clone();
-                        incoming.complete = true;
-                    }
-                }
-            }
+            // Headers first, so the folder shows while bodies download: a
+            // bridge such as Proton's decrypts each body, which takes a while.
+            let mut saved = Vec::new();
             store.batch(|store| {
-                for (_, incoming) in &arrived {
+                for (uid, incoming) in &arrived {
                     let fresh = store.by_remote(&account, &incoming.remote)?.is_none();
                     let id = store.upsert(&account, incoming)?;
+                    saved.push((*uid, id));
                     if fresh && !first_account_sync && !incoming.flags.seen {
                         new.push(id);
                     }
                 }
                 Ok(())
             })?;
+            if !saved.is_empty() {
+                progress();
+            }
+            // The newest arrive whole, once every folder's headers are in.
+            wanted.extend(saved.into_iter().take(super::BODIES_UP_FRONT));
         }
         // A move whose new UID wasn't found arrives above as its own copy.
         if store.pending(&account)?.is_empty() {
@@ -303,6 +292,32 @@ impl Imap {
             &serde_json::to_string(&State { validity }).unwrap_or_default(),
         )?;
         Ok(new)
+    }
+
+    /// Downloads whole messages already in the store as headers.
+    fn fetch_bodies(
+        &mut self,
+        store: &Store,
+        folder: &str,
+        wanted: &[(u32, MessageId)],
+    ) -> Result<()> {
+        self.select(folder, false)?;
+        for chunk in wanted.chunks(20) {
+            let uids: Vec<String> = chunk.iter().map(|(uid, _)| uid.to_string()).collect();
+            let fetched = self
+                .session
+                .uid_fetch(uids.join(","), "(UID BODY.PEEK[])")
+                .map_err(imap_error)?;
+            for f in fetched.iter() {
+                let (Some(uid), Some(body)) = (f.uid, f.body()) else {
+                    continue;
+                };
+                if let Some((_, id)) = chunk.iter().find(|(u, _)| *u == uid) {
+                    store.set_raw(*id, body)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The folder and UID of a message's copy.
@@ -560,16 +575,26 @@ pub fn encode_utf7(name: &str) -> String {
 }
 
 impl Backend for Imap {
-    fn sync(&mut self, store: &Store) -> Result<Report> {
+    fn sync(&mut self, store: &Store, progress: &mut dyn FnMut()) -> Result<Report> {
         let account = self.account.id.clone();
         let first = store.mailboxes(Some(&account))?.is_empty();
         let mailboxes = store.set_mailboxes(&account, &self.folders()?)?;
+        progress();
         let mut report = Report::default();
         // The inbox first: it's what the user is waiting on.
         let mut order: Vec<_> = mailboxes.iter().collect();
         order.sort_by_key(|m| m.role != Role::Inbox);
+        let mut bodies = Vec::new();
         for mailbox in order {
-            match self.sync_folder(store, mailbox.id, &mailbox.remote, first) {
+            let mut wanted = Vec::new();
+            match self.sync_folder(
+                store,
+                mailbox.id,
+                &mailbox.remote,
+                first,
+                progress,
+                &mut wanted,
+            ) {
                 Ok(new) => report.new.extend(new),
                 // One folder the server won't open shouldn't stop the rest.
                 Err(e) if e.code == ErrorCode::Server => {
@@ -577,6 +602,21 @@ impl Backend for Imap {
                 }
                 Err(e) => return Err(e),
             }
+            if !wanted.is_empty() {
+                bodies.push((mailbox.remote.clone(), wanted));
+            }
+        }
+        // Then the newest bodies, inbox first, so they read at once and
+        // offline. A bridge such as Proton's decrypts each one, which takes
+        // a while; the rest download when opened or in the background.
+        for (folder, wanted) in bodies {
+            if let Err(e) = self.fetch_bodies(store, &folder, &wanted) {
+                if e.code != ErrorCode::Server {
+                    return Err(e);
+                }
+                eprintln!("monomail: {folder}: {}", e.message);
+            }
+            progress();
         }
         Ok(report)
     }

@@ -419,7 +419,7 @@ impl Gmail {
 }
 
 impl Backend for Gmail {
-    fn sync(&mut self, store: &Store) -> Result<Report> {
+    fn sync(&mut self, store: &Store, _progress: &mut dyn FnMut()) -> Result<Report> {
         let boxes = self.refresh_mailboxes(store)?;
         let new = match store.sync_state(&self.account, None)? {
             Some(start) => match self.history_sync(store, &boxes, &start)? {

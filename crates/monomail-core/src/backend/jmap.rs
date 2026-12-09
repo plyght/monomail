@@ -971,7 +971,7 @@ fn query_args() -> Value {
 }
 
 impl Backend for Jmap {
-    fn sync(&mut self, store: &Store) -> Result<Report> {
+    fn sync(&mut self, store: &Store, _progress: &mut dyn FnMut()) -> Result<Report> {
         let saved = store
             .sync_state(&self.account, None)?
             .map(|s| SyncState::parse(&s))
