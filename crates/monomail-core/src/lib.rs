@@ -16,7 +16,7 @@ pub mod oauth;
 pub mod rules;
 pub mod search;
 pub mod secrets;
-// pub mod service;
+pub mod service;
 pub mod store;
 pub mod sync;
 pub mod unsubscribe;

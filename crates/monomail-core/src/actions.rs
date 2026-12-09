@@ -155,7 +155,7 @@ pub fn apply(store: &Store, account: &Account, message: MessageId, action: &Acti
                     vec![(message, Action::Unarchive)]
                 }
                 Some(to) => vec![shift(store, account, message, inbox, to)?],
-                None => return Err(Error::not_found(format!("{} has no Archive folder.", account.label))),
+                None => return Err(Error::invalid(format!("{} has no Archive folder.", account.label))),
             }
         }
         Action::Unarchive => {
